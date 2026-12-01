@@ -4,16 +4,20 @@ import {
   evaluatePoctComparability,
   evaluatePtEvent,
   evaluateRollingPtStreak,
+  getAlternativeAccuracySchedule,
   getPtPassThresholdPct,
   IMMUNOHEMATOLOGY_100_PCT_ANALYTES,
+  lookupTightenedCliaLimit,
   NEWLY_REGULATED_CLIA_2025_ANALYTES,
   REMOVED_CLIA_2025_ANALYTES,
   requiresBiannualAlternativeAssessment,
+  TIGHTENED_CLIA_2025_LIMITS,
 } from '../src/engine/clia2025Rulebook';
 import {
   computeCompetencyDueDate,
   evaluateEnvironmentalExcursion,
   evaluateStaffCompetency,
+  ISO_15189_ANNEX_A_POCT_CLAUSES,
 } from '../src/engine/competency';
 import { evaluateCapaGate, isSubstantiveRootCause } from '../src/engine/capaGate';
 import {
@@ -634,4 +638,51 @@ describe('Parameterized CLIA 2025 Subpart I registry & Blood Bank 100% verificat
       expect(pass100.retentionUntil).toBe('2036-06-01');
     });
   }
+
+  it('encodes CMS-3355-F tightened quantitative limits and biannual alternative accuracy schedule for removed analytes', () => {
+    expect(TIGHTENED_CLIA_2025_LIMITS.length).toBeGreaterThanOrEqual(20);
+    expect(lookupTightenedCliaLimit('HGB')?.clia2025Limit).toBe('TV ± 4%');
+    expect(lookupTightenedCliaLimit('HBA1C')?.clia2025Limit).toBe('TV ± 8%');
+    expect(lookupTightenedCliaLimit('K')?.clia2025Limit).toBe('TV ± 0.3 mmol/L');
+    expect(lookupTightenedCliaLimit('GLU')?.clia2025Limit).toContain('± 8%');
+    expect(lookupTightenedCliaLimit('UNEXPECTED_ANTIBODY')?.clia2025Limit).toBe('100% accuracy');
+
+    const biannual = getAlternativeAccuracySchedule('LDH_ISOENZYMES', '2026-01-15');
+    expect(biannual).toMatchObject({
+      analyteCode: 'LDH_ISOENZYMES',
+      required: true,
+      cadenceMonths: 6,
+      nextDueDate: '2026-07-15',
+    });
+    expect(getAlternativeAccuracySchedule('HBA1C', '2026-01-15').required).toBe(false);
+  });
+
+  it('attaches ISO 15189:2022 Annex A (A.2, A.3, A.4) and QSO-25-10 virtual observation status for POCT operators', () => {
+    expect(ISO_15189_ANNEX_A_POCT_CLAUSES.map((c) => c.clause)).toEqual(['A.2', 'A.3', 'A.4']);
+
+    const poctEval = evaluateStaffCompetency(
+      {
+        staffCode: 'RN-ICU-04',
+        roleType: 'POCT_RN_BSN',
+        assayOrPlatform: 'POCT-ICU-04',
+        isPoct: true,
+        firstTestingDate: '2026-06-01',
+        initialTrainingDate: '2026-05-20',
+        cycleType: 'YEAR1_6MO',
+        el1DirectObs: true,
+        el2Reporting: true,
+        el3RecordsReview: true,
+        el4MaintObs: true,
+        el5BlindPt: true,
+        el6ProblemSolving: true,
+        virtualObsUsed: true,
+        assessorQualified: true,
+        completedDate: '2026-11-25',
+      },
+      '2026-12-01',
+    );
+    expect(poctEval.virtualObsPermitted).toBe(true);
+    expect(poctEval.bsnPoctEligible).toBe(true);
+    expect(poctEval.iso15189AnnexAClauses).toHaveLength(3);
+  });
 });

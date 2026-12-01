@@ -24,6 +24,30 @@ export interface StaffCompetencyInput {
   dueDateOverride?: string | null;
 }
 
+export interface Iso15189AnnexAClause {
+  readonly clause: 'A.2' | 'A.3' | 'A.4';
+  readonly title: string;
+  readonly mandate: string;
+}
+
+export const ISO_15189_ANNEX_A_POCT_CLAUSES: readonly Iso15189AnnexAClause[] = [
+  {
+    clause: 'A.2',
+    title: 'POCT Governance & Service Agreement',
+    mandate: 'Hospital-wide multidisciplinary POCT committee oversight and clinical service agreement (Clause 6.7.2 & Annex A.2).',
+  },
+  {
+    clause: 'A.3',
+    title: 'POCT Quality Assurance & Comparability',
+    mandate: 'Routine IQC and scheduled comparability verification between ward POCT devices and central laboratory analyzers (Annex A.3).',
+  },
+  {
+    clause: 'A.4',
+    title: 'POCT Operator Training & Competency',
+    mandate: 'Documented operator training, periodic 6-element competency assessment, and authorization lockout on lapse (Annex A.4).',
+  },
+] as const;
+
 export interface StaffCompetencyEvaluation {
   staffCode: string;
   roleType: StaffRoleType;
@@ -34,6 +58,8 @@ export interface StaffCompetencyEvaluation {
   daysUntilDue: number;
   trainingPrecedesTesting: boolean;
   bsnPoctEligible: boolean;
+  virtualObsPermitted: boolean;
+  iso15189AnnexAClauses: readonly Iso15189AnnexAClause[];
   authStatus: StaffAuthStatus;
   blockingReasons: string[];
   citation: string;
@@ -110,6 +136,8 @@ export function evaluateStaffCompetency(
 
   const trainingPrecedesTesting = initTrainMs <= firstTestMs;
   const bsnPoctEligible = input.roleType === 'POCT_RN_BSN' && input.isPoct;
+  const virtualObsPermitted = input.virtualObsUsed && input.assessorQualified;
+  const iso15189AnnexAClauses = input.isPoct ? ISO_15189_ANNEX_A_POCT_CLAUSES : [];
 
   const blockingReasons: string[] = [];
   if (!trainingPrecedesTesting) {
@@ -156,6 +184,8 @@ export function evaluateStaffCompetency(
     daysUntilDue,
     trainingPrecedesTesting,
     bsnPoctEligible,
+    virtualObsPermitted,
+    iso15189AnnexAClauses,
     authStatus,
     blockingReasons,
     citation,

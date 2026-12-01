@@ -96,6 +96,91 @@ export function requiresBiannualAlternativeAssessment(analyteCode: string): bool
   return REMOVED_SET.has(analyteCode.trim().toUpperCase());
 }
 
+export interface TightenedClia2025Limit {
+  readonly code: string;
+  readonly name: string;
+  readonly specialty: string;
+  readonly legacyLimit: string;
+  readonly clia2025Limit: string;
+  readonly regulatoryShift: string;
+  readonly citation: string;
+}
+
+/**
+ * Authoritative CMS-3355-F tightened quantitative PT limits effective January 1, 2025.
+ */
+export const TIGHTENED_CLIA_2025_LIMITS: readonly TightenedClia2025Limit[] = [
+  { code: 'HBA1C', name: 'Hemoglobin A1c', specialty: 'Routine Chemistry', legacyLimit: 'None', clia2025Limit: 'TV ± 8%', regulatoryShift: 'Newly Regulated', citation: '42 CFR 493.931' },
+  { code: 'TROPONIN_I', name: 'Troponin I', specialty: 'Routine Chemistry', legacyLimit: 'None', clia2025Limit: 'TV ± 0.9 ng/mL or ± 30% (greater)', regulatoryShift: 'Newly Regulated', citation: '42 CFR 493.931' },
+  { code: 'TROPONIN_T', name: 'Troponin T', specialty: 'Routine Chemistry', legacyLimit: 'None', clia2025Limit: 'TV ± 0.2 ng/mL or ± 30% (greater)', regulatoryShift: 'Newly Regulated', citation: '42 CFR 493.931' },
+  { code: 'GLU', name: 'Glucose (non-home use)', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 6 mg/dL or ± 10%', clia2025Limit: 'TV ± 6 mg/dL or ± 8% (greater)', regulatoryShift: 'Tightened (-20% on % window)', citation: '42 CFR 493.931' },
+  { code: 'K', name: 'Potassium', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 0.5 mmol/L', clia2025Limit: 'TV ± 0.3 mmol/L', regulatoryShift: 'Tightened (-40%)', citation: '42 CFR 493.931' },
+  { code: 'CREAT', name: 'Creatinine', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 0.3 mg/dL or ± 15%', clia2025Limit: 'TV ± 0.2 mg/dL or ± 10% (greater)', regulatoryShift: 'Tightened (-33%)', citation: '42 CFR 493.931' },
+  { code: 'AST', name: 'AST (Aspartate Aminotransferase)', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 20%', clia2025Limit: 'TV ± 15% or ± 6 U/L (greater)', regulatoryShift: 'Tightened (-25% on % window)', citation: '42 CFR 493.931' },
+  { code: 'ALT', name: 'ALT (Alanine Aminotransferase)', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 20%', clia2025Limit: 'TV ± 15% or ± 6 U/L (greater)', regulatoryShift: 'Tightened (-25% on % window)', citation: '42 CFR 493.931' },
+  { code: 'ALB', name: 'Albumin', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 10%', clia2025Limit: 'TV ± 8%', regulatoryShift: 'Tightened (-20%)', citation: '42 CFR 493.931' },
+  { code: 'TP', name: 'Total Protein', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 10%', clia2025Limit: 'TV ± 8%', regulatoryShift: 'Tightened (-20%)', citation: '42 CFR 493.931' },
+  { code: 'URIC_ACID', name: 'Uric Acid', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 17%', clia2025Limit: 'TV ± 10%', regulatoryShift: 'Tightened (-41%)', citation: '42 CFR 493.931' },
+  { code: 'TRIG', name: 'Triglycerides', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 25%', clia2025Limit: 'TV ± 15%', regulatoryShift: 'Tightened (-40%)', citation: '42 CFR 493.931' },
+  { code: 'MG', name: 'Magnesium', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 25%', clia2025Limit: 'TV ± 15%', regulatoryShift: 'Tightened (-40%)', citation: '42 CFR 493.931' },
+  { code: 'ALP', name: 'Alkaline Phosphatase (ALP)', specialty: 'Routine Chemistry', legacyLimit: 'TV ± 30%', clia2025Limit: 'TV ± 20%', regulatoryShift: 'Tightened (-33%)', citation: '42 CFR 493.931' },
+  { code: 'HGB', name: 'Hemoglobin', specialty: 'Hematology', legacyLimit: 'TV ± 7%', clia2025Limit: 'TV ± 4%', regulatoryShift: 'Tightened (-43%)', citation: '42 CFR 493.941' },
+  { code: 'RBC', name: 'Red Blood Cell Count (RBC)', specialty: 'Hematology', legacyLimit: 'TV ± 6%', clia2025Limit: 'TV ± 4%', regulatoryShift: 'Tightened (-33%)', citation: '42 CFR 493.941' },
+  { code: 'HCT', name: 'Hematocrit', specialty: 'Hematology', legacyLimit: 'TV ± 6%', clia2025Limit: 'TV ± 4%', regulatoryShift: 'Tightened (-33%)', citation: '42 CFR 493.941' },
+  { code: 'WBC', name: 'White Blood Cell Count (WBC)', specialty: 'Hematology', legacyLimit: 'TV ± 15%', clia2025Limit: 'TV ± 10%', regulatoryShift: 'Tightened (-33%)', citation: '42 CFR 493.941' },
+  { code: 'TSH', name: 'Thyroid Stimulating Hormone (TSH)', specialty: 'Endocrinology', legacyLimit: 'TV ± 3 SD', clia2025Limit: 'TV ± 20% or ± 0.2 mIU/L (greater)', regulatoryShift: 'Fixed limit replacing peer SD', citation: '42 CFR 493.933' },
+  { code: 'FREE_T4', name: 'Free Thyroxine (Free T4)', specialty: 'Endocrinology', legacyLimit: 'TV ± 3 SD', clia2025Limit: 'TV ± 15% or ± 0.3 ng/dL (greater)', regulatoryShift: 'Fixed limit replacing peer SD', citation: '42 CFR 493.933' },
+  { code: 'UNEXPECTED_ANTIBODY', name: 'Unexpected Antibody Detection', specialty: 'Immunohematology', legacyLimit: '80%', clia2025Limit: '100% accuracy', regulatoryShift: 'Tightened to zero-error', citation: '42 CFR 493.861 / 493.959' },
+] as const;
+
+export function lookupTightenedCliaLimit(analyteCode: string): TightenedClia2025Limit | null {
+  const normalized = analyteCode.trim().toUpperCase();
+  return TIGHTENED_CLIA_2025_LIMITS.find((entry) => entry.code === normalized) ?? null;
+}
+
+export interface AlternativeAccuracySchedule {
+  analyteCode: string;
+  required: boolean;
+  cadenceMonths: number;
+  nextDueDate: string | null;
+  citation: string;
+}
+
+/**
+ * Automatically schedules biannual (every 6 months) alternative accuracy verification
+ * under 42 CFR 493.1236(c)(1) for any of the 5 analytes removed from Subpart I PT.
+ */
+export function getAlternativeAccuracySchedule(
+  analyteCode: string,
+  lastVerifiedDateIso: string,
+): AlternativeAccuracySchedule {
+  const code = analyteCode.trim().toUpperCase();
+  const required = requiresBiannualAlternativeAssessment(code);
+  if (!required) {
+    return {
+      analyteCode: code,
+      required: false,
+      cadenceMonths: 0,
+      nextDueDate: null,
+      citation: '42 CFR Part 493 Subpart I — Regulated PT applies',
+    };
+  }
+  const parsed = new Date(lastVerifiedDateIso);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new RangeError(`Invalid lastVerifiedDateIso '${lastVerifiedDateIso}'.`);
+  }
+  const next = new Date(
+    Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth() + 6, parsed.getUTCDate()),
+  );
+  return {
+    analyteCode: code,
+    required: true,
+    cadenceMonths: 6,
+    nextDueDate: next.toISOString().slice(0, 10),
+    citation: '42 CFR 493.1236(c)(1) — Biannual alternative accuracy verification for removed/unregulated analyte',
+  };
+}
+
 export type PtGradingStatus = 'SATISFACTORY' | 'UNSATISFACTORY' | 'UNGRADED' | 'LATE';
 
 export interface PtEventInput {
