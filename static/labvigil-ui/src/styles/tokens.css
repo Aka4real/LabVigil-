@@ -1,0 +1,57 @@
+:root {
+  --lv-canvas: #faf9f6;
+  --lv-surface: #ffffff;
+  --lv-border: #e5e7eb;
+  --lv-text-primary: #18181b;
+  --lv-text-secondary: #52525b;
+  --lv-text-muted: #71717a;
+  --lv-ok: #0d9488;
+  --lv-ok-soft: #f0fdfa;
+  --lv-warn: #d97706;
+  --lv-warn-soft: #fffbeb;
+  --lv-danger: #dc2626;
+  --lv-danger-soft: #fef2f2;
+  --lv-font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --lv-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--lv-canvas);
+  color: var(--lv-text-primary);
+  font-family: var(--lv-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+.lv-mono {
+  font-family: var(--lv-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.lv-shell {
+  max-width: 960px;
+  margin: 24px auto;
+  padding: 24px;
+  background: var(--lv-surface);
+  border: 1px solid var(--lv-border);
+  border-radius: 10px;
+}
+
+.lv-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--lv-ok-soft);
+  color: var(--lv-ok);
+  border: 1px solid rgba(13, 148, 136, 0.25);
+}

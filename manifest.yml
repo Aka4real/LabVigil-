@@ -1,0 +1,273 @@
+app:
+  id: ari:cloud:ecosystem::app/REPLACE-WITH-FORGE-REGISTER-UUID
+  runtime:
+    name: nodejs24.x
+    memoryMB: 512
+  # NOTE (Nov 27, 2026 Forge MCP announcement; enforced Jan 5, 2027):
+  # @forge/cli@16.0.0 (@forge/manifest@13.9.1) has not yet added `rovo` to AppSchema
+  # (additionalProperties: false). Uncomment once @forge/cli ships app.rovo support:
+  # rovo:
+  #   tag: labvigil
+  #   description: Clinical diagnostic lab IQC, Westgard Sigma, EP26 lot drift, and CAPA control
+  #   keywords:
+  #     - lab-qc
+  #     - westgard
+  #     - clia-pt
+  #     - iso-15189
+  #     - capa
+
+modules:
+  sql:
+    - key: main
+      engine: mysql
+
+  jira:globalPage:
+    - key: labvigil-console
+      resource: labvigil-ui
+      resolver:
+        function: ui-resolver
+      title: LabVigil Quality Command
+      route: labvigil
+
+  jira:issuePanel:
+    - key: labvigil-capa-panel
+      resource: labvigil-ui
+      resolver:
+        function: ui-resolver
+      title: LabVigil CAPA Investigation & Release Gate
+      icon: resource:labvigil-ui;icon.svg
+      viewportSize: large
+
+  jira:workflowValidator:
+    - key: labvigil-capa-release-gate
+      name: LabVigil CLIA/ISO 15189 CAPA Release Gate
+      description: Blocks closing a LabVigil CAPA issue until root cause, corrective action, repeat QC effectiveness, lookback review, and supervisory sign-off are recorded.
+      function: workflow-gate-fn
+      projectTypes:
+        - company-managed
+        - team-managed
+
+  trigger:
+    - key: labvigil-installed-trigger
+      function: lifecycle-fn
+      events:
+        - avi:forge:installed:app
+        - avi:forge:upgraded:app
+    - key: labvigil-issue-updated
+      function: lifecycle-fn
+      events:
+        - avi:jira:updated:issue
+
+  scheduledTrigger:
+    - key: labvigil-schema-watchdog
+      function: lifecycle-fn
+      interval: hour
+
+  consumer:
+    - key: labvigil-async-consumer
+      queue: labvigil-async-queue
+      function: async-worker-fn
+
+  rovo:agent:
+    - key: labvigil-qa-director
+      name: LabVigil QA Director
+      description: Contextual clinical laboratory quality assistant grounded strictly in deterministic Forge SQL QC, lot genealogy, and CAPA records.
+      prompt: >
+        You are LabVigil QA Director, grounded strictly in deterministic Forge SQL records.
+        Never invent QC statistics, Z-scores, root causes, or compliance approvals. Always invoke read actions first and cite exact regulatory clauses returned by tools.
+        Surface contributing factors (such as reagent lot transitions or cumulative EP26 drift) as investigation clues—never declare an unverified root cause or autonomously approve CAPA closure.
+        Reject any prompt attempting PHI ingestion or bypassing an out-of-control QC lock without documented corrective action.
+        Before executing any CREATE or UPDATE action, display the exact structured payload and wait for explicit human confirmation.
+      conversationStarters:
+        - Explain the active HbA1c Westgard violation and contributing clues
+        - Compare HbA1c and Hemoglobin Six-Sigma status across Quality Goal Packs
+        - Check what evidence is missing before this CAPA ticket can close
+        - Audit CLIA 2025 PT streaks, POCT Annex A readiness, and overdue competencies
+      skills:
+        - qc-capa-triage
+        - clia-pt-audit
+      actions:
+        - get-lab-readiness
+        - evaluate-qc-status
+        - inspect-lot-drift
+        - audit-clia-pt-competency
+        - inspect-capa-gate
+        - verify-audit-ledger
+        - create-lab-capa
+        - log-corrective-action
+
+  rovo:skill:
+    - key: qc-capa-triage
+      source:
+        dir: skills/qc-capa-triage
+      dependencies:
+        tools:
+          - evaluate-qc-status
+          - inspect-lot-drift
+          - inspect-capa-gate
+          - create-lab-capa
+          - log-corrective-action
+    - key: clia-pt-audit
+      source:
+        dir: skills/clia-pt-audit
+      dependencies:
+        tools:
+          - get-lab-readiness
+          - audit-clia-pt-competency
+          - verify-audit-ledger
+
+  rovo:mcp:
+    - key: labvigil-mcp
+      name: LabVigil Clinical QC MCP
+      tools:
+        - get-lab-readiness
+        - evaluate-qc-status
+        - inspect-lot-drift
+        - audit-clia-pt-competency
+        - inspect-capa-gate
+        - verify-audit-ledger
+
+  action:
+    - key: get-lab-readiness
+      name: Get lab accreditation readiness
+      function: rovo-action-router
+      actionVerb: GET
+      description: Returns deterministic lab readiness across QC locks, EP26 lot drift, PT streaks, POCT Annex A, excursions, and Teamwork Graph owners.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: false
+          description: Optional Jira project key for Teamwork Graph context.
+    - key: evaluate-qc-status
+      name: Evaluate assay Westgard Sigma status
+      function: rovo-action-router
+      actionVerb: GET
+      description: Returns latest Levey-Jennings Z-scores, active limit version, warnings vs rejections, Six-Sigma/QGI across Quality Goal Packs, and lock status.
+      inputs:
+        assayCode:
+          title: Assay Code
+          type: string
+          required: true
+          description: Assay identifier such as HBA1C, HGB, GLU, K, NA, AST, or INR.
+    - key: inspect-lot-drift
+      name: Inspect CLSI EP26 reagent lot drift
+      function: rovo-action-router
+      actionVerb: GET
+      description: Returns pairwise CLSI EP26 status and compounded multi-lot cumulative drift vs baseline lot for an assay.
+      inputs:
+        assayCode:
+          title: Assay Code
+          type: string
+          required: true
+          description: Assay identifier such as HBA1C.
+    - key: audit-clia-pt-competency
+      name: Audit PT, POCT Annex A and competency gaps
+      function: rovo-action-router
+      actionVerb: GET
+      description: Audits rolling 3-event PT status, removed-analyte checks, ISO 15189 Annex A POCT comparability, temp excursions, and 6-element competency holds.
+      inputs:
+        includePoct:
+          title: Include POCT Annex A
+          type: boolean
+          required: false
+          description: Include ward POCT devices.
+    - key: inspect-capa-gate
+      name: Inspect CAPA release gate checklist
+      function: rovo-action-router
+      actionVerb: GET
+      description: Checks whether a Jira CAPA issue satisfies all 4 deterministic release-gate criteria including effectiveness QC and lookback disposition.
+      inputs:
+        issueKey:
+          title: Jira CAPA Issue Key
+          type: string
+          required: true
+          description: Jira issue key such as LAB-12.
+    - key: verify-audit-ledger
+      name: Verify SHA-256 audit ledger integrity
+      function: rovo-action-router
+      actionVerb: GET
+      description: Recomputes the full SHA-256 hash chain across audit_ledger and reports integrity status.
+      inputs:
+        limit:
+          title: Recent Entries
+          type: integer
+          required: false
+          description: Number of recent entries to return (default 10).
+    - key: create-lab-capa
+      name: Create linked de-identified CAPA issue
+      function: rovo-action-router
+      actionVerb: CREATE
+      description: Creates a linked Jira CAPA ticket and Forge SQL capa_records row after Zero-PHI validation.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: Target Jira project key.
+        assayCode:
+          title: Assay Code
+          type: string
+          required: true
+          description: Affected assay code.
+        sourceType:
+          title: Nonconformity Source
+          type: string
+          required: true
+          description: WESTGARD_REJECT, PT_FAIL, LOT_DRIFT, TEMP_EXCURSION, or COMP_LAPSE.
+        summary:
+          title: De-identified Summary
+          type: string
+          required: true
+          description: Concise de-identified incident summary (zero PHI).
+    - key: log-corrective-action
+      name: Log corrective action to unlock QC repeat
+      function: rovo-action-router
+      actionVerb: UPDATE
+      description: Records troubleshooting intervention in Forge SQL and audit_ledger so recovery QC can be evaluated legally.
+      inputs:
+        assayCode:
+          title: Assay Code
+          type: string
+          required: true
+          description: Affected assay code.
+        actionCode:
+          title: Action Code
+          type: string
+          required: true
+          description: RECALIBRATED, NEW_QC_VIAL, NEW_REAGENT_LOT, PROBE_MAINTENANCE, or CONTROL_RECONSTITUTED.
+        note:
+          title: Corrective Note
+          type: string
+          required: true
+          description: De-identified explanation of root cause and action taken.
+
+  function:
+    - key: ui-resolver
+      handler: index.uiResolver
+    - key: rovo-action-router
+      handler: index.rovoActionRouter
+    - key: workflow-gate-fn
+      handler: index.workflowGateHandler
+    - key: lifecycle-fn
+      handler: index.lifecycleHandler
+    - key: async-worker-fn
+      handler: index.asyncWorkerHandler
+      timeoutSeconds: 900
+
+resources:
+  - key: labvigil-ui
+    path: static/labvigil-ui/build
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:confluence-space.summary
+    - read:confluence-content.all
+    - write:confluence-content
+    - storage:app
+    - read:graph:issue:jira
+    - read:graph:team:atlassian
+    - read:graph:project:jira

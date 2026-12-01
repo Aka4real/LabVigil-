@@ -1,0 +1,9 @@
+node_modules/
+static/labvigil-ui/node_modules/
+static/labvigil-ui/build/
+dist/
+coverage/
+.env
+.env.*
+*.log
+.DS_Store
