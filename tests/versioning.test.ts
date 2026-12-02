@@ -184,6 +184,52 @@ describe('Temporal Control Limit Versioning & Policy Snapshots', () => {
       ),
     ).toThrow(/No active control limit version/i);
   });
+
+  it('resolves ControlLimitVersion entries using effectiveFromIso, controlLotNumber, and approvedByAccountId', () => {
+    const portableLimits: ControlLimitVersion[] = [
+      {
+        id: 'lim-iso-1',
+        assayId: 'assay-hba1c',
+        levelNo: 1,
+        controlLotId: 'clot-iso-1',
+        controlLotNumber: 'CTL-HBA1C-L1-26',
+        targetMean: 6.0,
+        targetSd: 0.1,
+        statsSource: 'LAB_20PT',
+        baselineN: 20,
+        effectiveFromIso: '2026-01-01T00:00:00.000Z',
+        approvedByAccountId: 'sup-01',
+      },
+      {
+        id: 'lim-iso-2',
+        assayId: 'assay-hba1c',
+        levelNo: 1,
+        controlLotId: 'clot-iso-2',
+        controlLotNumber: 'CTL-HBA1C-L1-27',
+        targetMean: 6.05,
+        targetSd: 0.09,
+        statsSource: 'LAB_20PT',
+        baselineN: 25,
+        effectiveFromIso: '2026-10-01T00:00:00.000Z',
+        approvedByAccountId: 'sup-01',
+      },
+    ];
+
+    const resolvedEarly = resolveControlLimitVersion(
+      { levelNo: 1, value: 6.0 },
+      '2026-06-01T00:00:00.000Z',
+      portableLimits,
+    );
+    expect(resolvedEarly.id).toBe('lim-iso-1');
+    expect(resolvedEarly.controlLotNumber).toBe('CTL-HBA1C-L1-26');
+
+    const resolvedLate = resolveControlLimitVersion(
+      { levelNo: 1, value: 6.05 },
+      '2026-11-01T00:00:00.000Z',
+      portableLimits,
+    );
+    expect(resolvedLate.id).toBe('lim-iso-2');
+  });
 });
 
 describe('Anti-Repeat-Until-Passes Hard Lock across all 5 valid corrective action codes', () => {

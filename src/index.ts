@@ -1,18 +1,31 @@
 import Resolver from '@forge/resolver';
 import { AsyncEvent, InvocationError, InvocationErrorCode, Queue } from '@forge/events';
+import { evaluateCapaGate } from './engine/capaGate';
 import {
   applySchemaMigrations,
   ensureSchemaReady,
   isSchemaReady,
   SCHEMA_VERSION,
 } from './storage/migrations';
+import {
+  getCapaByJiraKey,
+  listLookbackSpecimensByCapaId,
+} from './storage/repo';
+import {
+  getSeedStatus,
+  resetDemoData,
+  seedDemoData,
+} from './services/seeder';
 
 export const ASYNC_QUEUE_KEY = 'labvigil-async-queue';
 
 export interface LabVigilAsyncJobBody extends Record<string, unknown> {
-  type: 'RUN_MIGRATIONS' | 'SEED_DEMO_DATA';
+  type: 'RUN_MIGRATIONS' | 'SEED_DEMO_DATA' | 'RESET_DEMO_DATA';
   triggerSource?: string;
   force?: boolean;
+  projectKey?: string;
+  actorAccountId?: string;
+  createJiraIssue?: boolean;
 }
 
 const asyncQueue = new Queue<LabVigilAsyncJobBody>({ key: ASYNC_QUEUE_KEY });
@@ -24,10 +37,68 @@ const resolver = new Resolver();
 
 resolver.define('getHealth', async () => {
   const schemaReady = await ensureSchemaReady();
+  const seedStatus = await getSeedStatus();
   return {
     status: 'OK',
     schemaVersion: SCHEMA_VERSION,
     schemaReady,
+    seeded: Boolean(seedStatus?.seeded),
+    seedStatus,
+  };
+});
+
+resolver.define('getSeedStatus', async () => {
+  await ensureSchemaReady();
+  const seedStatus = await getSeedStatus();
+  return {
+    seeded: Boolean(seedStatus?.seeded),
+    seedStatus,
+  };
+});
+
+resolver.define('triggerSeedDemo', async (req) => {
+  await ensureSchemaReady();
+  const payload = (req?.payload ?? {}) as {
+    force?: boolean;
+    projectKey?: string;
+    createJiraIssue?: boolean;
+  };
+  const accountId =
+    typeof req?.context?.accountId === 'string' ? req.context.accountId : 'labvigil-ui-user';
+
+  const { jobId } = await asyncQueue.push({
+    body: {
+      type: 'SEED_DEMO_DATA',
+      triggerSource: 'ui-resolver',
+      force: Boolean(payload.force),
+      projectKey: typeof payload.projectKey === 'string' ? payload.projectKey : undefined,
+      actorAccountId: accountId,
+      createJiraIssue: payload.createJiraIssue !== false,
+    },
+  });
+
+  return {
+    status: 'SEED_QUEUED',
+    queuedJobId: jobId,
+  };
+});
+
+resolver.define('triggerResetDemo', async (req) => {
+  await ensureSchemaReady();
+  const accountId =
+    typeof req?.context?.accountId === 'string' ? req.context.accountId : 'labvigil-ui-user';
+
+  const { jobId } = await asyncQueue.push({
+    body: {
+      type: 'RESET_DEMO_DATA',
+      triggerSource: 'ui-resolver',
+      actorAccountId: accountId,
+    },
+  });
+
+  return {
+    status: 'RESET_QUEUED',
+    queuedJobId: jobId,
   };
 });
 
@@ -59,16 +130,50 @@ export async function rovoActionRouter(
 
 /**
  * Native Jira Workflow Validator release gate (`workflow-gate-fn`).
- * Enforces 4-prerequisite deterministic CAPA gate once capa_records service is wired.
+ * Enforces the 4-prerequisite deterministic CAPA gate for LabVigil CAPA tickets
+ * while passing non-LabVigil Jira issues transparently.
  */
 export async function workflowGateHandler(
   event: { issue?: { key?: string; id?: string } },
 ): Promise<{ result: boolean; errorMessage?: string }> {
-  const issueKey = event?.issue?.key;
+  const issueKey = event?.issue?.key?.trim();
   if (!issueKey) {
     return { result: true };
   }
-  return { result: true };
+
+  if (!(await isSchemaReady())) {
+    return { result: true };
+  }
+
+  const capa = await getCapaByJiraKey(issueKey);
+  if (!capa) {
+    // Non-LabVigil Jira ticket: never interfere with unrelated Jira workflows
+    return { result: true };
+  }
+
+  const lookbackSpecimens = await listLookbackSpecimensByCapaId(capa.id);
+  const gate = evaluateCapaGate({
+    jiraIssueKey: capa.jiraIssueKey,
+    sourceType: capa.sourceType,
+    rootCause: capa.rootCause,
+    correctiveAction: capa.correctiveAction,
+    repeatQcVerified: capa.repeatQcVerified,
+    repeatQcRunId: capa.repeatQcRunId,
+    lookbackCompleted: capa.lookbackCompleted,
+    aggregateSpecimenCount: capa.aggregateSpecimenCount,
+    lookbackAccessions: lookbackSpecimens.map((s) => ({
+      accessionToken: s.accessionToken,
+      exceedsRcv: s.exceedsRcv,
+      disposition: s.disposition,
+      clinicianNotifiedAt: s.clinicianNotifiedAt,
+    })),
+    reviewerAccountId: capa.reviewerAccountId,
+    reviewerSignedAt: capa.reviewerSignedAt,
+  });
+
+  return gate.allowed
+    ? { result: true }
+    : { result: false, errorMessage: gate.errorMessage };
 }
 
 /**
@@ -116,7 +221,7 @@ export async function lifecycleHandler(
  */
 export async function asyncWorkerHandler(
   event: AsyncEvent<LabVigilAsyncJobBody>,
-): Promise<InvocationError | { status: string; version?: string; appliedCount?: number }> {
+): Promise<InvocationError | Record<string, unknown>> {
   const body = event.body;
 
   if (!body || typeof body !== 'object') {
@@ -148,6 +253,53 @@ export async function asyncWorkerHandler(
         retryAfter,
         retryReason: InvocationErrorCode.FUNCTION_RETRY_REQUEST,
         retryData: { type: 'RUN_MIGRATIONS' },
+      });
+    }
+  }
+
+  if (body.type === 'SEED_DEMO_DATA') {
+    try {
+      const result = await seedDemoData({
+        force: Boolean(body.force),
+        projectKey: typeof body.projectKey === 'string' ? body.projectKey : undefined,
+        actorAccountId: typeof body.actorAccountId === 'string' ? body.actorAccountId : undefined,
+        createJiraIssue: body.createJiraIssue !== false,
+      });
+      return { ...result };
+    } catch (error) {
+      const retryCount = event.retryContext?.retryCount ?? 0;
+      const retryAfter = Math.min(300, 30 * Math.pow(2, retryCount));
+      console.error('[LabVigil][AsyncWorker] Demo seeding failed; scheduling retry', {
+        jobId: event.jobId,
+        retryCount,
+        retryAfter,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return new InvocationError({
+        retryAfter,
+        retryReason: InvocationErrorCode.FUNCTION_RETRY_REQUEST,
+        retryData: { type: 'SEED_DEMO_DATA' },
+      });
+    }
+  }
+
+  if (body.type === 'RESET_DEMO_DATA') {
+    try {
+      const result = await resetDemoData();
+      return { ...result };
+    } catch (error) {
+      const retryCount = event.retryContext?.retryCount ?? 0;
+      const retryAfter = Math.min(300, 30 * Math.pow(2, retryCount));
+      console.error('[LabVigil][AsyncWorker] Demo reset failed; scheduling retry', {
+        jobId: event.jobId,
+        retryCount,
+        retryAfter,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return new InvocationError({
+        retryAfter,
+        retryReason: InvocationErrorCode.FUNCTION_RETRY_REQUEST,
+        retryData: { type: 'RESET_DEMO_DATA' },
       });
     }
   }

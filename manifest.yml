@@ -1,21 +1,8 @@
 app:
-  id: ari:cloud:ecosystem::app/REPLACE-WITH-FORGE-REGISTER-UUID
+  id: ari:cloud:ecosystem::app/bbd73096-370e-44db-8390-b80fa34f5977
   runtime:
     name: nodejs24.x
     memoryMB: 512
-  # NOTE (Nov 27, 2026 Forge MCP announcement; enforced Jan 5, 2027):
-  # @forge/cli@16.0.0 (@forge/manifest@13.9.1) has not yet added `rovo` to AppSchema
-  # (additionalProperties: false). Uncomment once @forge/cli ships app.rovo support:
-  # rovo:
-  #   tag: labvigil
-  #   description: Clinical diagnostic lab IQC, Westgard Sigma, EP26 lot drift, and CAPA control
-  #   keywords:
-  #     - lab-qc
-  #     - westgard
-  #     - clia-pt
-  #     - iso-15189
-  #     - capa
-
 modules:
   sql:
     - key: main
@@ -41,7 +28,9 @@ modules:
   jira:workflowValidator:
     - key: labvigil-capa-release-gate
       name: LabVigil CLIA/ISO 15189 CAPA Release Gate
-      description: Blocks closing a LabVigil CAPA issue until root cause, corrective action, repeat QC effectiveness, lookback review, and supervisory sign-off are recorded.
+      description: Blocks closing a LabVigil CAPA issue until root cause, corrective
+        action, repeat QC effectiveness, lookback review, and supervisory
+        sign-off are recorded.
       function: workflow-gate-fn
       projectTypes:
         - company-managed
@@ -71,18 +60,25 @@ modules:
   rovo:agent:
     - key: labvigil-qa-director
       name: LabVigil QA Director
-      description: Contextual clinical laboratory quality assistant grounded strictly in deterministic Forge SQL QC, lot genealogy, and CAPA records.
+      description: Contextual clinical laboratory quality assistant grounded strictly
+        in deterministic Forge SQL QC, lot genealogy, and CAPA records.
       prompt: >
-        You are LabVigil QA Director, grounded strictly in deterministic Forge SQL records.
-        Never invent QC statistics, Z-scores, root causes, or compliance approvals. Always invoke read actions first and cite exact regulatory clauses returned by tools.
-        Surface contributing factors (such as reagent lot transitions or cumulative EP26 drift) as investigation clues—never declare an unverified root cause or autonomously approve CAPA closure.
-        Reject any prompt attempting PHI ingestion or bypassing an out-of-control QC lock without documented corrective action.
-        Before executing any CREATE or UPDATE action, display the exact structured payload and wait for explicit human confirmation.
+        You are LabVigil QA Director, grounded strictly in deterministic Forge
+        SQL records. Never invent QC statistics, Z-scores, root causes, or
+        compliance approvals. Always invoke read actions first and cite exact
+        regulatory clauses returned by tools. Surface contributing factors (such
+        as reagent lot transitions or cumulative EP26 drift) as investigation
+        clues—never declare an unverified root cause or autonomously approve
+        CAPA closure. Reject any prompt attempting PHI ingestion or bypassing an
+        out-of-control QC lock without documented corrective action. Before
+        executing any CREATE or UPDATE action, display the exact structured
+        payload and wait for explicit human confirmation.
       conversationStarters:
         - Explain the active HbA1c Westgard violation and contributing clues
         - Compare HbA1c and Hemoglobin Six-Sigma status across Quality Goal Packs
         - Check what evidence is missing before this CAPA ticket can close
-        - Audit CLIA 2025 PT streaks, POCT Annex A readiness, and overdue competencies
+        - Audit CLIA 2025 PT streaks, POCT Annex A readiness, and overdue
+          competencies
       skills:
         - qc-capa-triage
         - clia-pt-audit
@@ -132,7 +128,8 @@ modules:
       name: Get lab accreditation readiness
       function: rovo-action-router
       actionVerb: GET
-      description: Returns deterministic lab readiness across QC locks, EP26 lot drift, PT streaks, POCT Annex A, excursions, and Teamwork Graph owners.
+      description: Returns deterministic lab readiness across QC locks, EP26 lot
+        drift, PT streaks, POCT Annex A, excursions, and Teamwork Graph owners.
       inputs:
         projectKey:
           title: Jira Project Key
@@ -143,7 +140,9 @@ modules:
       name: Evaluate assay Westgard Sigma status
       function: rovo-action-router
       actionVerb: GET
-      description: Returns latest Levey-Jennings Z-scores, active limit version, warnings vs rejections, Six-Sigma/QGI across Quality Goal Packs, and lock status.
+      description: Returns latest Levey-Jennings Z-scores, active limit version,
+        warnings vs rejections, Six-Sigma/QGI across Quality Goal Packs, and
+        lock status.
       inputs:
         assayCode:
           title: Assay Code
@@ -154,7 +153,8 @@ modules:
       name: Inspect CLSI EP26 reagent lot drift
       function: rovo-action-router
       actionVerb: GET
-      description: Returns pairwise CLSI EP26 status and compounded multi-lot cumulative drift vs baseline lot for an assay.
+      description: Returns pairwise CLSI EP26 status and compounded multi-lot
+        cumulative drift vs baseline lot for an assay.
       inputs:
         assayCode:
           title: Assay Code
@@ -165,7 +165,9 @@ modules:
       name: Audit PT, POCT Annex A and competency gaps
       function: rovo-action-router
       actionVerb: GET
-      description: Audits rolling 3-event PT status, removed-analyte checks, ISO 15189 Annex A POCT comparability, temp excursions, and 6-element competency holds.
+      description: Audits rolling 3-event PT status, removed-analyte checks, ISO 15189
+        Annex A POCT comparability, temp excursions, and 6-element competency
+        holds.
       inputs:
         includePoct:
           title: Include POCT Annex A
@@ -176,7 +178,9 @@ modules:
       name: Inspect CAPA release gate checklist
       function: rovo-action-router
       actionVerb: GET
-      description: Checks whether a Jira CAPA issue satisfies all 4 deterministic release-gate criteria including effectiveness QC and lookback disposition.
+      description: Checks whether a Jira CAPA issue satisfies all 4 deterministic
+        release-gate criteria including effectiveness QC and lookback
+        disposition.
       inputs:
         issueKey:
           title: Jira CAPA Issue Key
@@ -187,7 +191,8 @@ modules:
       name: Verify SHA-256 audit ledger integrity
       function: rovo-action-router
       actionVerb: GET
-      description: Recomputes the full SHA-256 hash chain across audit_ledger and reports integrity status.
+      description: Recomputes the full SHA-256 hash chain across audit_ledger and
+        reports integrity status.
       inputs:
         limit:
           title: Recent Entries
@@ -198,7 +203,8 @@ modules:
       name: Create linked de-identified CAPA issue
       function: rovo-action-router
       actionVerb: CREATE
-      description: Creates a linked Jira CAPA ticket and Forge SQL capa_records row after Zero-PHI validation.
+      description: Creates a linked Jira CAPA ticket and Forge SQL capa_records row
+        after Zero-PHI validation.
       inputs:
         projectKey:
           title: Jira Project Key
@@ -224,7 +230,8 @@ modules:
       name: Log corrective action to unlock QC repeat
       function: rovo-action-router
       actionVerb: UPDATE
-      description: Records troubleshooting intervention in Forge SQL and audit_ledger so recovery QC can be evaluated legally.
+      description: Records troubleshooting intervention in Forge SQL and audit_ledger
+        so recovery QC can be evaluated legally.
       inputs:
         assayCode:
           title: Assay Code
@@ -235,7 +242,8 @@ modules:
           title: Action Code
           type: string
           required: true
-          description: RECALIBRATED, NEW_QC_VIAL, NEW_REAGENT_LOT, PROBE_MAINTENANCE, or CONTROL_RECONSTITUTED.
+          description: RECALIBRATED, NEW_QC_VIAL, NEW_REAGENT_LOT, PROBE_MAINTENANCE, or
+            CONTROL_RECONSTITUTED.
         note:
           title: Corrective Note
           type: string

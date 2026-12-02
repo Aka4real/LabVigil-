@@ -4,6 +4,10 @@
  * across Forge and standalone commercial SaaS deployments.
  */
 
+export type QualityGoalPack = 'CLIA_2025' | 'CAP_NGSP' | 'CUSTOM_EFLM';
+
+export type QualityGoalPackId = QualityGoalPack;
+
 export type ControlLevelNo = 1 | 2 | 3;
 
 export type WestgardRuleKey =
@@ -19,6 +23,8 @@ export type WestgardRuleKey =
   | '9_x'
   | '10_x'
   | '12_x';
+
+export type QcMode = 'CLASSIC_WITH_1_2S_WARN' | 'WESTGARD_SIGMA';
 
 export type RuleMode = 'CLASSIC_MULTIRULE' | 'WESTGARD_SIGMA';
 
@@ -50,16 +56,128 @@ export const REPEAT_QC_BLOCKED_CODE = 'REPEAT_QC_BLOCKED' as const;
 export interface ControlLimitVersion {
   id: string;
   controlLotId: string;
+  controlLotNumber?: string;
   assayId: string;
   levelNo: ControlLevelNo;
   targetMean: number;
   targetSd: number;
   statsSource: ControlStatsSource;
   baselineN: number;
-  effectiveFrom: string;
+  effectiveFrom?: string;
+  effectiveFromIso?: string;
   effectiveTo?: string | null;
   approvedBy?: string | null;
+  approvedByAccountId?: string;
   approvedAt?: string | null;
+}
+
+export interface WestgardPolicy {
+  policyVersion: string;
+  mode: QcMode;
+  controlLevels: 2 | 3;
+  activeRules: WestgardRuleKey[];
+  /**
+   * Reagent lot changes NEVER reset streaks (detecting lot-shift drift is the goal).
+   * Control material lot changes optionally reset streaks if configured by lab policy.
+   */
+  resetStreaksOnControlLotChange?: boolean;
+}
+
+export interface ControlLevelObservation {
+  levelNo: 1 | 2 | 3;
+  measuredValue: number;
+  controlLotId: string;
+  controlLimitVersionId: string;
+  targetMeanUsed: number;
+  targetSdUsed: number;
+  zScore: number;
+}
+
+export interface StoredQcRun {
+  id: string;
+  assayId: string;
+  reagentLotId: string;
+  runSeq: number;
+  runTimestampIso: string;
+  operatorAccountId: string;
+  observations: ControlLevelObservation[];
+  verdict: QcVerdict;
+  violatedRules: string[];
+  errorClass: ErrorClass;
+  policyVersion: string;
+  correctiveActionCode?: CorrectiveActionCode | null;
+  correctiveNote?: string | null;
+}
+
+export interface QcRunInput {
+  id: string;
+  assayId: string;
+  reagentLotId: string;
+  runSeq: number;
+  runTimestampIso: string;
+  operatorAccountId: string;
+  measurements: Array<{
+    levelNo: 1 | 2 | 3;
+    measuredValue: number;
+  }>;
+  correctiveActionCode?: CorrectiveActionCode | null;
+  correctiveNote?: string | null;
+}
+
+export interface RuleExplanation {
+  rule: WestgardRuleKey | 'REPEAT_QC_BLOCKED';
+  severity: 'WARNING' | 'REJECT' | 'BLOCKED';
+  errorClass: ErrorClass;
+  scope: 'WITHIN_RUN' | 'WITHIN_LEVEL' | 'ACROSS_LEVELS' | 'GOVERNANCE';
+  message: string;
+  triggeringRunSeqs: number[];
+}
+
+export interface QcEvaluationResult {
+  run: StoredQcRun;
+  verdict: QcVerdict;
+  warnings: WestgardRuleKey[];
+  rejections: WestgardRuleKey[];
+  violatedRules: string[];
+  errorClass: ErrorClass;
+  explanations: RuleExplanation[];
+  nextAssayLockStatus: AssayLockStatus;
+  statsSourceWarnings: string[];
+  auditEventType:
+    | 'QC_RUN_ACCEPTED'
+    | 'QC_RUN_WARNING'
+    | 'QC_RUN_REJECTED'
+    | 'REPEAT_QC_BLOCKED';
+}
+
+export interface SigmaAssessment {
+  assayCode: string;
+  goalPack: QualityGoalPack;
+  teaPct: number;
+  biasPct: number;
+  cvPct: number;
+  sigma: number;
+  grade: 'WORLD_CLASS' | 'EXCELLENT' | 'GOOD' | 'MARGINAL' | 'UNACCEPTABLE';
+  qgi: number | null;
+  qgiDiagnosis: 'IMPRECISION' | 'BOTH' | 'INACCURACY_BIAS' | null;
+  recommendedRules2Level: WestgardRuleKey[];
+  recommendedRules3Level: WestgardRuleKey[];
+  recommendedRunSizeGuidance: string;
+}
+
+export interface CapaGateInput {
+  rootCause: string | null;
+  correctiveAction: string | null;
+  repeatQcVerified: boolean;
+  pendingLookbackCount: number;
+  unnotifiedCorrectedReportsCount: number;
+  reviewerAccountId: string | null;
+  reviewerSignedAtIso: string | null;
+}
+
+export interface CapaGateResult {
+  passed: boolean;
+  missing: string[];
 }
 
 export interface QcObservation {
@@ -148,8 +266,6 @@ export interface QcRunEvaluationResult {
   unverifiedStatsNotice: boolean;
   explanation: string;
 }
-
-export type QualityGoalPackId = 'CLIA_2025' | 'CAP_NGSP' | 'CUSTOM_EFLM';
 
 export type TeaToleranceSpec =
   | {

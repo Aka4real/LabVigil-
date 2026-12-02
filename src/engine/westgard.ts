@@ -80,11 +80,14 @@ export function resolveControlLimitVersion(
     throw new RangeError(`Invalid ISO runTimestamp '${runTimestamp}'.`);
   }
 
+  const getEffectiveFrom = (v: ControlLimitVersion): string =>
+    v.effectiveFrom ?? v.effectiveFromIso ?? '';
+
   const matching = limitVersions
     .filter((v) => {
       if (v.levelNo !== observation.levelNo) return false;
       if (observation.controlLotId && v.controlLotId !== observation.controlLotId) return false;
-      const fromMs = Date.parse(v.effectiveFrom);
+      const fromMs = Date.parse(getEffectiveFrom(v));
       if (Number.isNaN(fromMs) || runMs < fromMs) return false;
       if (v.effectiveTo !== undefined && v.effectiveTo !== null && v.effectiveTo !== '') {
         const toMs = Date.parse(v.effectiveTo);
@@ -92,7 +95,7 @@ export function resolveControlLimitVersion(
       }
       return true;
     })
-    .sort((a, b) => Date.parse(b.effectiveFrom) - Date.parse(a.effectiveFrom));
+    .sort((a, b) => Date.parse(getEffectiveFrom(b)) - Date.parse(getEffectiveFrom(a)));
 
   const resolved = matching[0];
   if (!resolved) {
