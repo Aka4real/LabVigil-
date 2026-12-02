@@ -1,6 +1,16 @@
 import Resolver from '@forge/resolver';
 import { AsyncEvent, InvocationError, InvocationErrorCode, Queue } from '@forge/events';
+import { verifyAuditChain } from './engine/auditChain';
 import { evaluateCapaGate } from './engine/capaGate';
+import { generateIqcCsvTemplate } from './engine/csvParser';
+import { Ep26PairedSampleInput } from './engine/ep26Drift';
+import { PhiGuardBlockedError } from './engine/phiGuard';
+import { RcvMethod } from './engine/rcvLookback';
+import {
+  CorrectiveActionCode,
+  PHI_GUARD_BLOCKED_CODE,
+  QualityGoalPackId,
+} from './engine/types';
 import {
   applySchemaMigrations,
   ensureSchemaReady,
@@ -8,14 +18,38 @@ import {
   SCHEMA_VERSION,
 } from './storage/migrations';
 import {
+  getAssayById,
   getCapaByJiraKey,
+  listAuditLedger,
+  listCapaRecords,
   listLookbackSpecimensByCapaId,
+  listLtlvStudiesByAssay,
+  listQcRunsByAssay,
+  listReagentLotsByAssay,
+  OptimisticLockConflictError,
 } from './storage/repo';
+import { publishCapaEvidencePage } from './services/confluenceClient';
+import { buildCapaEvidencePack } from './services/evidencePack';
+import {
+  adjudicateLookbackSpecimenWorkflow,
+  importCsvIqcWorkflow,
+  loadWorkspaceSnapshot,
+  logCorrectiveActionWorkflow,
+  quarantineLotAndOpenCapaWorkflow,
+  recordEnvReadingWorkflow,
+  recordPtEventWorkflow,
+  submitQcRunWorkflow,
+  switchAssayGoalPackWorkflow,
+  updateCapaInvestigationWorkflow,
+  verifyCandidateReagentLotWorkflow,
+} from './services/qcWorkflow';
+import { handleRovoAction } from './services/rovoRouter';
 import {
   getSeedStatus,
   resetDemoData,
   seedDemoData,
 } from './services/seeder';
+import { getSpaceTeamOwnership } from './services/twgClient';
 
 export const ASYNC_QUEUE_KEY = 'labvigil-async-queue';
 
@@ -29,6 +63,57 @@ export interface LabVigilAsyncJobBody extends Record<string, unknown> {
 }
 
 const asyncQueue = new Queue<LabVigilAsyncJobBody>({ key: ASYNC_QUEUE_KEY });
+
+function formatResolverError(error: unknown): {
+  ok: false;
+  errorCode: string;
+  message: string;
+} {
+  if (error instanceof PhiGuardBlockedError) {
+    return {
+      ok: false,
+      errorCode: PHI_GUARD_BLOCKED_CODE,
+      message: error.message,
+    };
+  }
+  if (error instanceof OptimisticLockConflictError) {
+    return {
+      ok: false,
+      errorCode: error.code,
+      message: error.message,
+    };
+  }
+  return {
+    ok: false,
+    errorCode: 'RESOLVER_ERROR',
+    message: error instanceof Error ? error.message : String(error),
+  };
+}
+
+function getActorAccountId(req?: { context?: { accountId?: string } }): string {
+  return typeof req?.context?.accountId === 'string' && req.context.accountId
+    ? req.context.accountId
+    : 'labvigil-ui-user';
+}
+
+function getContextProjectKey(req?: {
+  payload?: Record<string, unknown>;
+  context?: { extension?: { project?: { key?: string }; issue?: { key?: string } } };
+}): string | undefined {
+  const fromPayload = req?.payload?.projectKey;
+  if (typeof fromPayload === 'string' && fromPayload.trim()) {
+    return fromPayload.trim();
+  }
+  const fromProject = req?.context?.extension?.project?.key;
+  if (typeof fromProject === 'string' && fromProject.trim()) {
+    return fromProject.trim();
+  }
+  const issueKey = req?.context?.extension?.issue?.key;
+  if (typeof issueKey === 'string' && issueKey.includes('-')) {
+    return issueKey.split('-')[0];
+  }
+  return undefined;
+}
 
 /**
  * Custom UI resolver entrypoint (`ui-resolver`).
@@ -63,15 +148,14 @@ resolver.define('triggerSeedDemo', async (req) => {
     projectKey?: string;
     createJiraIssue?: boolean;
   };
-  const accountId =
-    typeof req?.context?.accountId === 'string' ? req.context.accountId : 'labvigil-ui-user';
+  const accountId = getActorAccountId(req as { context?: { accountId?: string } });
 
   const { jobId } = await asyncQueue.push({
     body: {
       type: 'SEED_DEMO_DATA',
       triggerSource: 'ui-resolver',
       force: Boolean(payload.force),
-      projectKey: typeof payload.projectKey === 'string' ? payload.projectKey : undefined,
+      projectKey: getContextProjectKey(req as never),
       actorAccountId: accountId,
       createJiraIssue: payload.createJiraIssue !== false,
     },
@@ -85,8 +169,7 @@ resolver.define('triggerSeedDemo', async (req) => {
 
 resolver.define('triggerResetDemo', async (req) => {
   await ensureSchemaReady();
-  const accountId =
-    typeof req?.context?.accountId === 'string' ? req.context.accountId : 'labvigil-ui-user';
+  const accountId = getActorAccountId(req as { context?: { accountId?: string } });
 
   const { jobId } = await asyncQueue.push({
     body: {
@@ -102,6 +185,457 @@ resolver.define('triggerResetDemo', async (req) => {
   };
 });
 
+resolver.define('getWorkspaceSnapshot', async () => {
+  try {
+    await ensureSchemaReady();
+    const [seedStatus, snapshot] = await Promise.all([
+      getSeedStatus(),
+      loadWorkspaceSnapshot(),
+    ]);
+    return {
+      ok: true,
+      seeded: Boolean(seedStatus?.seeded || snapshot.assays.length > 0),
+      seedStatus,
+      snapshot,
+    };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('submitQcRun', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      assayCode: string;
+      l1Value: number;
+      l2Value: number;
+      l3Value?: number | null;
+      runTimestamp?: string;
+      reagentLotId?: string;
+      correctiveActionCode?: CorrectiveActionCode | null;
+      correctiveNote?: string | null;
+    };
+    const result = await submitQcRunWorkflow({
+      assayCode: String(p.assayCode ?? ''),
+      l1Value: Number(p.l1Value),
+      l2Value: Number(p.l2Value),
+      l3Value: p.l3Value !== undefined && p.l3Value !== null ? Number(p.l3Value) : null,
+      runTimestamp: p.runTimestamp,
+      reagentLotId: p.reagentLotId,
+      correctiveActionCode: p.correctiveActionCode,
+      correctiveNote: p.correctiveNote,
+      projectKey: getContextProjectKey(req as never),
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+      authMode: 'asApp',
+    });
+    return {
+      ok: result.errorCode === null,
+      ...result,
+    };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('logCorrectiveAction', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      assayCode: string;
+      actionCode: string;
+      note: string;
+    };
+    const res = await logCorrectiveActionWorkflow({
+      assayCode: String(p.assayCode ?? ''),
+      actionCode: String(p.actionCode ?? ''),
+      note: String(p.note ?? ''),
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('switchGoalPack', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as { assayCode: string; goalPack: QualityGoalPackId };
+    const res = await switchAssayGoalPackWorkflow({
+      assayCode: String(p.assayCode ?? ''),
+      goalPack: p.goalPack,
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('downloadCsvTemplate', async () => {
+  return {
+    ok: true,
+    filename: 'labvigil-iqc-template.csv',
+    content: generateIqcCsvTemplate(),
+  };
+});
+
+resolver.define('importCsvIqc', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as { assayCode: string; csvText: string };
+    const res = await importCsvIqcWorkflow({
+      assayCode: String(p.assayCode ?? ''),
+      csvText: String(p.csvText ?? ''),
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+      projectKey: getContextProjectKey(req as never),
+    });
+    return {
+      ok: res.imported,
+      ...res,
+    };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('verifyCandidateLot', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      assayCode: string;
+      candidateLotNumber: string;
+      supplier?: string;
+      storageUnitId?: string;
+      expiryDate?: string;
+      pairedSamples: Ep26PairedSampleInput[];
+    };
+    const res = await verifyCandidateReagentLotWorkflow({
+      assayCode: String(p.assayCode ?? ''),
+      candidateLotNumber: String(p.candidateLotNumber ?? ''),
+      supplier: p.supplier,
+      storageUnitId: p.storageUnitId,
+      expiryDate: p.expiryDate,
+      pairedSamples: p.pairedSamples ?? [],
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('quarantineReagentLot', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as { lotId: string; reason?: string };
+    const res = await quarantineLotAndOpenCapaWorkflow({
+      lotId: String(p.lotId ?? ''),
+      reason: p.reason,
+      projectKey: getContextProjectKey(req as never),
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('getCapaPanelData', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as { issueKey?: string };
+    const requestedKey =
+      p.issueKey ??
+      (req?.context?.extension as { issue?: { key?: string } } | undefined)?.issue?.key;
+
+    const allCapas = await listCapaRecords();
+    const capa =
+      (requestedKey ? await getCapaByJiraKey(requestedKey) : null) ?? allCapas[0] ?? null;
+
+    if (!capa) {
+      return {
+        ok: true,
+        found: false,
+        allCapas,
+        capa: null,
+        assay: null,
+        specimens: [],
+        gate: null,
+        runs: [],
+      };
+    }
+
+    const [specimens, assay] = await Promise.all([
+      listLookbackSpecimensByCapaId(capa.id),
+      capa.assayId ? getAssayById(capa.assayId) : Promise.resolve(null),
+    ]);
+    const runs = assay ? await listQcRunsByAssay(assay.id, 100) : [];
+
+    const gate = evaluateCapaGate({
+      jiraIssueKey: capa.jiraIssueKey,
+      sourceType: capa.sourceType,
+      rootCause: capa.rootCause,
+      correctiveAction: capa.correctiveAction,
+      repeatQcVerified: capa.repeatQcVerified,
+      repeatQcRunId: capa.repeatQcRunId,
+      lookbackCompleted: capa.lookbackCompleted,
+      aggregateSpecimenCount: capa.aggregateSpecimenCount,
+      lookbackAccessions: specimens.map((s) => ({
+        accessionToken: s.accessionToken,
+        exceedsRcv: s.exceedsRcv,
+        disposition: s.disposition,
+        clinicianNotifiedAt: s.clinicianNotifiedAt,
+      })),
+      reviewerAccountId: capa.reviewerAccountId,
+      reviewerSignedAt: capa.reviewerSignedAt,
+    });
+
+    return {
+      ok: true,
+      found: true,
+      allCapas,
+      capa,
+      assay,
+      specimens,
+      gate,
+      runs,
+    };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('updateCapaInvestigation', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      jiraIssueKey: string;
+      rootCause?: string | null;
+      correctiveAction?: string | null;
+      aggregateSpecimenCount?: number;
+      lookbackCompleted?: boolean;
+      signOff?: boolean;
+    };
+    const res = await updateCapaInvestigationWorkflow({
+      jiraIssueKey: String(p.jiraIssueKey ?? ''),
+      rootCause: p.rootCause,
+      correctiveAction: p.correctiveAction,
+      aggregateSpecimenCount: p.aggregateSpecimenCount,
+      lookbackCompleted: p.lookbackCompleted,
+      signOff: p.signOff,
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('adjudicateLookback', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      jiraIssueKey: string;
+      accessionToken: string;
+      originalValue?: number;
+      retestValue: number;
+      method?: RcvMethod;
+      markClinicianNotified?: boolean;
+    };
+    const res = await adjudicateLookbackSpecimenWorkflow({
+      jiraIssueKey: String(p.jiraIssueKey ?? ''),
+      accessionToken: String(p.accessionToken ?? ''),
+      originalValue: p.originalValue !== undefined ? Number(p.originalValue) : undefined,
+      retestValue: Number(p.retestValue),
+      method: p.method,
+      markClinicianNotified: Boolean(p.markClinicianNotified),
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('recordPtEvent', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      assayCode: string;
+      providerName: string;
+      eventCode: string;
+      eventDate: string;
+      scorePct: number;
+      attestationSigned?: boolean;
+    };
+    const res = await recordPtEventWorkflow({
+      assayCode: String(p.assayCode ?? ''),
+      providerName: String(p.providerName ?? ''),
+      eventCode: String(p.eventCode ?? ''),
+      eventDate: String(p.eventDate ?? ''),
+      scorePct: Number(p.scorePct),
+      attestationSigned: Boolean(p.attestationSigned),
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('recordEnvReading', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      storageUnitId: string;
+      unitName: string;
+      unitType: 'FRIDGE_2_8' | 'FREEZER_M20' | 'FREEZER_M70' | 'AMBIENT';
+      minLimitC: number;
+      maxLimitC: number;
+      recordedMinC: number;
+      recordedMaxC: number;
+      recordedCurrC: number;
+      durationMinutes?: number;
+    };
+    const res = await recordEnvReadingWorkflow({
+      ...p,
+      minLimitC: Number(p.minLimitC),
+      maxLimitC: Number(p.maxLimitC),
+      recordedMinC: Number(p.recordedMinC),
+      recordedMaxC: Number(p.recordedMaxC),
+      recordedCurrC: Number(p.recordedCurrC),
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('verifyAuditChainNow', async () => {
+  try {
+    await ensureSchemaReady();
+    const entries = await listAuditLedger();
+    const verification = verifyAuditChain(entries);
+    return { ok: true, verification, count: entries.length };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('getEvidencePack', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as { jiraIssueKey?: string };
+    const allCapas = await listCapaRecords();
+    const capa =
+      (p.jiraIssueKey ? await getCapaByJiraKey(p.jiraIssueKey) : null) ?? allCapas[0];
+    if (!capa) {
+      throw new Error('No CAPA record found to generate Evidence Pack.');
+    }
+    const [assay, specimens, auditEntries] = await Promise.all([
+      capa.assayId ? getAssayById(capa.assayId) : Promise.resolve(null),
+      listLookbackSpecimensByCapaId(capa.id),
+      listAuditLedger(),
+    ]);
+    const [runs, lots, ltlvStudies] = assay
+      ? await Promise.all([
+          listQcRunsByAssay(assay.id, 100),
+          listReagentLotsByAssay(assay.id),
+          listLtlvStudiesByAssay(assay.id),
+        ])
+      : [[], [], []];
+
+    const triggeringRun = capa.triggeringRunId
+      ? runs.find((r) => r.id === capa.triggeringRunId) ?? null
+      : null;
+    const recoveryRun = capa.repeatQcRunId
+      ? runs.find((r) => r.id === capa.repeatQcRunId) ?? null
+      : null;
+
+    const pack = buildCapaEvidencePack({
+      capa,
+      assay,
+      triggeringRun,
+      recoveryRun,
+      reagentLots: lots,
+      ltlvStudies,
+      lookbackSpecimens: specimens,
+      auditEntries,
+    });
+    return { ok: true, pack };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('publishCapaToConfluence', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as { jiraIssueKey: string; spaceKey?: string };
+    const capa = await getCapaByJiraKey(String(p.jiraIssueKey ?? ''));
+    if (!capa) {
+      throw new Error(`CAPA '${p.jiraIssueKey}' not found.`);
+    }
+    const [assay, specimens, auditEntries] = await Promise.all([
+      capa.assayId ? getAssayById(capa.assayId) : Promise.resolve(null),
+      listLookbackSpecimensByCapaId(capa.id),
+      listAuditLedger(),
+    ]);
+    const [runs, lots, ltlvStudies] = assay
+      ? await Promise.all([
+          listQcRunsByAssay(assay.id, 100),
+          listReagentLotsByAssay(assay.id),
+          listLtlvStudiesByAssay(assay.id),
+        ])
+      : [[], [], []];
+
+    const triggeringRun = capa.triggeringRunId
+      ? runs.find((r) => r.id === capa.triggeringRunId) ?? null
+      : null;
+    const recoveryRun = capa.repeatQcRunId
+      ? runs.find((r) => r.id === capa.repeatQcRunId) ?? null
+      : null;
+
+    const result = await publishCapaEvidencePage(
+      {
+        capa,
+        assay,
+        triggeringRun,
+        recoveryRun,
+        reagentLots: lots,
+        ltlvStudies,
+        lookbackSpecimens: specimens,
+        auditEntries,
+      },
+      {
+        spaceKey: p.spaceKey,
+        authMode: 'asUser',
+        userAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+      },
+    );
+    return { ok: true, ...result };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('getTeamOwnership', async (req) => {
+  try {
+    const p = (req?.payload ?? {}) as { projectKey?: string; forceFallback?: boolean };
+    const res = await getSpaceTeamOwnership({
+      projectKey: p.projectKey ?? getContextProjectKey(req as never),
+      accountId: getActorAccountId(req as { context?: { accountId?: string } }),
+      forceFallback: Boolean(p.forceFallback),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**
@@ -112,20 +646,7 @@ export async function rovoActionRouter(
   payload: Record<string, unknown>,
   context?: { moduleKey?: string; accountId?: string },
 ): Promise<Record<string, unknown>> {
-  const payloadContext =
-    typeof payload.context === 'object' && payload.context !== null
-      ? (payload.context as { moduleKey?: string })
-      : undefined;
-  const moduleKey = payloadContext?.moduleKey ?? context?.moduleKey ?? 'unknown-action';
-
-  await ensureSchemaReady();
-
-  return {
-    ok: true,
-    action: moduleKey,
-    schemaVersion: SCHEMA_VERSION,
-    status: 'SCAFFOLD_READY',
-  };
+  return handleRovoAction(payload, context);
 }
 
 /**
@@ -147,7 +668,6 @@ export async function workflowGateHandler(
 
   const capa = await getCapaByJiraKey(issueKey);
   if (!capa) {
-    // Non-LabVigil Jira ticket: never interfere with unrelated Jira workflows
     return { result: true };
   }
 
@@ -178,9 +698,6 @@ export async function workflowGateHandler(
 
 /**
  * Lifecycle & hourly schema watchdog handler (`lifecycle-fn`).
- * - On `avi:forge:installed:app` / `avi:forge:upgraded:app`: pushes `{ type: 'RUN_MIGRATIONS' }` to `labvigil-async-queue`.
- * - On hourly `scheduledTrigger` watchdog: short-circuits immediately when `kvs.get('schema:v012')` is set.
- * - On `avi:jira:updated:issue`: reserved for CAPA synchronization.
  */
 export async function lifecycleHandler(
   event: { eventType?: string; triggerKey?: string; context?: { moduleKey?: string } },
@@ -190,13 +707,12 @@ export async function lifecycleHandler(
   const moduleKey = event?.context?.moduleKey ?? context?.moduleKey ?? '';
 
   if (eventType === 'avi:jira:updated:issue') {
-    return { status: 'ISSUE_EVENT_IGNORED_IN_SCAFFOLD' };
+    return { status: 'ISSUE_EVENT_RECORDED' };
   }
 
   const isInstallOrUpgrade =
     eventType === 'avi:forge:installed:app' || eventType === 'avi:forge:upgraded:app';
 
-  // Hourly watchdog short-circuits immediately once schema:v012 is present in KVS
   if (!isInstallOrUpgrade && (await isSchemaReady())) {
     return { status: 'SCHEMA_ALREADY_READY' };
   }

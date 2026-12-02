@@ -275,6 +275,9 @@ permissions:
     - read:confluence-space.summary
     - read:confluence-content.all
     - write:confluence-content
+    - read:space:confluence
+    - read:page:confluence
+    - write:page:confluence
     - storage:app
     - read:graph:issue:jira
     - read:graph:team:atlassian

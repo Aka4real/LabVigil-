@@ -1,0 +1,533 @@
+import { verifyAuditChain } from '../engine/auditChain';
+import { CapaSourceType, evaluateCapaGate } from '../engine/capaGate';
+import {
+  evaluatePoctComparability,
+  evaluateRollingPtStreak,
+  NEWLY_REGULATED_CLIA_2025_ANALYTES,
+  REMOVED_CLIA_2025_ANALYTES,
+} from '../engine/clia2025Rulebook';
+import {
+  assertNoPhi,
+  PhiGuardBlockedError,
+  wrapUntrustedForRovo,
+} from '../engine/phiGuard';
+import { PHI_GUARD_BLOCKED_CODE } from '../engine/types';
+import { ensureSchemaReady } from '../storage/migrations';
+import {
+  getAssayByCode,
+  getCapaByJiraKey,
+  listAllReagentLots,
+  listAssays,
+  listAuditLedger,
+  listCapaRecords,
+  listControlLimitVersionsByAssay,
+  listEnvSensorLogs,
+  listLookbackSpecimensByCapaId,
+  listLtlvStudiesByAssay,
+  listPtEvents,
+  listQcRunsByAssay,
+  listReagentLotsByAssay,
+  listStaffCompetencies,
+} from '../storage/repo';
+import {
+  compareAssayGoalPacks,
+  createLinkedCapaWorkflow,
+  logCorrectiveActionWorkflow,
+} from './qcWorkflow';
+import { getSpaceTeamOwnership } from './twgClient';
+
+const VALID_CAPA_SOURCES = new Set<CapaSourceType>([
+  'WESTGARD_REJECT',
+  'PT_FAIL',
+  'LOT_DRIFT',
+  'TEMP_EXCURSION',
+  'COMP_LAPSE',
+]);
+
+function strInput(payload: Record<string, unknown>, key: string): string | undefined {
+  const val = payload[key];
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
+}
+
+function numInput(payload: Record<string, unknown>, key: string): number | undefined {
+  const val = payload[key];
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function boolInput(payload: Record<string, unknown>, key: string): boolean | undefined {
+  const val = payload[key];
+  if (typeof val === 'boolean') return val;
+  if (val === 'true') return true;
+  if (val === 'false') return false;
+  return undefined;
+}
+
+/**
+ * Shared action router for all 8 Rovo Agent & Rovo MCP actions (`rovo-action-router`).
+ * Branches cleanly on `payload.context?.moduleKey ?? context?.moduleKey`, enforces
+ * Zero-PHI validation on ingress, executes Jira/Teamwork Graph calls in user context (`asUser()`),
+ * and wraps free-text laboratory notes inside `{ untrustedDataOnly: true, text }` envelopes.
+ */
+export async function handleRovoAction(
+  payload: Record<string, unknown>,
+  context?: { moduleKey?: string; accountId?: string },
+): Promise<Record<string, unknown>> {
+  const payloadContext =
+    typeof payload.context === 'object' && payload.context !== null
+      ? (payload.context as { moduleKey?: string; accountId?: string })
+      : undefined;
+
+  const moduleKey = payloadContext?.moduleKey ?? context?.moduleKey ?? 'unknown-action';
+  const accountId = context?.accountId ?? payloadContext?.accountId;
+
+  await ensureSchemaReady();
+
+  try {
+    switch (moduleKey) {
+      case 'get-lab-readiness': {
+        const projectKey = strInput(payload, 'projectKey');
+        const [
+          assays,
+          lots,
+          ptEvents,
+          envLogs,
+          competencies,
+          capas,
+          auditEntries,
+          ownership,
+        ] = await Promise.all([
+          listAssays(),
+          listAllReagentLots(),
+          listPtEvents(),
+          listEnvSensorLogs(),
+          listStaffCompetencies(),
+          listCapaRecords(),
+          listAuditLedger(),
+          getSpaceTeamOwnership({ projectKey, accountId }),
+        ]);
+
+        const lockedAssays = assays
+          .filter((a) => a.lockStatus !== 'IN_CONTROL')
+          .map((a) => ({ code: a.code, name: a.name, lockStatus: a.lockStatus }));
+        const driftQuarantinedLots = lots
+          .filter((l) => l.status === 'QUARANTINED_DRIFT')
+          .map((l) => ({
+            lotNumber: l.lotNumber,
+            pairwiseBiasPct: l.pairwiseBiasPct,
+            cumulativeDriftPct: l.cumulativeDriftPct,
+          }));
+        const tempExcursions = envLogs
+          .filter((e) => e.excursionFlag)
+          .map((e) => ({
+            storageUnitId: e.storageUnitId,
+            recordedMaxC: e.recordedMaxC,
+            maxLimitC: e.maxLimitC,
+          }));
+        const ptEscalations = ptEvents.filter((p) => p.unsuccessfulStreakFlag);
+        const overdueCompetencies = competencies
+          .filter((c) => c.authStatus === 'OVERDUE_HOLD')
+          .map((c) => ({ staffCode: c.staffCode, assayOrPlatform: c.assayOrPlatform }));
+        const openCapas = capas
+          .filter((c) => !c.gateReady)
+          .map((c) => ({
+            jiraIssueKey: c.jiraIssueKey,
+            sourceType: c.sourceType,
+            aggregateSpecimenCount: c.aggregateSpecimenCount,
+          }));
+
+        const auditChain = verifyAuditChain(auditEntries);
+
+        return {
+          ok: true,
+          action: moduleKey,
+          regulatoryPosture:
+            'Zero-PHI Administrative Quality Intelligence (ISO 15189:2022 & CLIA 2025). Never declare unverified root causes.',
+          assayCount: assays.length,
+          lockedAssays,
+          driftQuarantinedLots,
+          ptUnsatisfactoryEscalationCount: ptEscalations.length,
+          tempExcursions,
+          overdueCompetencies,
+          openCapas,
+          auditChainStatus: auditChain.status,
+          auditVerifiedCount: auditChain.verifiedCount,
+          teamOwnership: ownership,
+        };
+      }
+
+      case 'evaluate-qc-status': {
+        const assayCode = strInput(payload, 'assayCode');
+        if (!assayCode) {
+          return { ok: false, action: moduleKey, error: 'assayCode is required (e.g., HBA1C).' };
+        }
+        const assay = await getAssayByCode(assayCode);
+        if (!assay) {
+          return { ok: false, action: moduleKey, error: `Assay '${assayCode}' not found.` };
+        }
+
+        const [runs, limits, goalPackMatrix] = await Promise.all([
+          listQcRunsByAssay(assay.id, 15),
+          listControlLimitVersionsByAssay(assay.id),
+          compareAssayGoalPacks(assay),
+        ]);
+
+        const latestRun = runs[runs.length - 1] ?? null;
+
+        return {
+          ok: true,
+          action: moduleKey,
+          assay: {
+            code: assay.code,
+            name: assay.name,
+            department: assay.department,
+            analyzerId: assay.analyzerId,
+            lockStatus: assay.lockStatus,
+            activeGoalPack: assay.goalPack,
+            teaPct: assay.teaPct,
+            biasPct: assay.biasPct,
+            cvPct: assay.cvPct,
+            sigmaScore: assay.sigmaScore,
+            qgiScore: assay.qgiScore,
+            activeRules: assay.activeRules,
+            policyVersion: assay.policyVersion,
+          },
+          activeLimitVersions: limits.filter((l) => !l.effectiveTo),
+          latestRun: latestRun
+            ? {
+                runSeq: latestRun.runSeq,
+                runTimestamp: latestRun.runTimestamp,
+                l1Value: latestRun.l1Value,
+                l1Z: latestRun.l1Z,
+                l2Value: latestRun.l2Value,
+                l2Z: latestRun.l2Z,
+                verdict: latestRun.verdict,
+                warnings: latestRun.warnings,
+                rejections: latestRun.rejections,
+                errorClass: latestRun.errorClass,
+                linkedCapaKey: latestRun.linkedCapaKey,
+                correctiveNote: latestRun.correctiveNote
+                  ? wrapUntrustedForRovo(latestRun.correctiveNote, `qc_runs.${assay.code}.correctiveNote`)
+                  : null,
+              }
+            : null,
+          goalPackMatrix,
+          recentRuns: runs.slice(-5).map((r) => ({
+            runSeq: r.runSeq,
+            runTimestamp: r.runTimestamp,
+            l1Value: r.l1Value,
+            l1Z: r.l1Z,
+            l2Value: r.l2Value,
+            l2Z: r.l2Z,
+            verdict: r.verdict,
+            violatedRules: [...r.rejections, ...r.warnings].map((f) => f.rule),
+            correctiveNote: r.correctiveNote
+              ? wrapUntrustedForRovo(r.correctiveNote, `qc_runs.${assay.code}#${r.runSeq}`)
+              : null,
+          })),
+        };
+      }
+
+      case 'inspect-lot-drift': {
+        const assayCode = strInput(payload, 'assayCode');
+        if (!assayCode) {
+          return { ok: false, action: moduleKey, error: 'assayCode is required (e.g., HBA1C).' };
+        }
+        const assay = await getAssayByCode(assayCode);
+        if (!assay) {
+          return { ok: false, action: moduleKey, error: `Assay '${assayCode}' not found.` };
+        }
+
+        const [lots, studies] = await Promise.all([
+          listReagentLotsByAssay(assay.id),
+          listLtlvStudiesByAssay(assay.id),
+        ]);
+
+        const latestStudy = studies[studies.length - 1] ?? null;
+
+        return {
+          ok: true,
+          action: moduleKey,
+          assayCode: assay.code,
+          ep26Exempt: assay.ep26Exempt,
+          exemptionNote: assay.ep26Exempt
+            ? 'Biological coagulation reagent exempt from fixed EP26 cumulative drift limits (managed via ISI/MNPT).'
+            : null,
+          lots: lots.map((l) => ({
+            lotNumber: l.lotNumber,
+            sequenceOrder: l.sequenceOrder,
+            status: l.status,
+            storageUnitId: l.storageUnitId,
+            pairwiseBiasPct: l.pairwiseBiasPct,
+            cumulativeDriftPct: l.cumulativeDriftPct,
+          })),
+          studies: studies.map((s) => ({
+            evaluatedAt: s.evaluatedAt,
+            criticalDiffPct: s.criticalDiffPct,
+            rejectionLimitPct: s.rejectionLimitPct,
+            sampleCount: s.sampleCount,
+            meanBiasPct: s.meanBiasPct,
+            cumulativeDriftPct: s.cumulativeDriftPct,
+            pairwisePass: s.pairwisePass,
+            cumulativePass: s.cumulativePass,
+          })),
+          investigationClue:
+            latestStudy && !latestStudy.cumulativePass
+              ? `Contributing Clue ONLY (do not auto-declare root cause): cumulative drift reached +${latestStudy.cumulativeDriftPct.toFixed(2)}% (> ±${latestStudy.criticalDiffPct.toFixed(2)}% CD) despite passing pairwise verification (+${latestStudy.meanBiasPct.toFixed(2)}% <= ±${latestStudy.rejectionLimitPct.toFixed(2)}% RL).`
+              : assay.ep26Exempt
+                ? 'Exempt biological coagulation reagent.'
+                : 'Cumulative EP26 reagent lot drift within critical difference limits.',
+        };
+      }
+
+      case 'audit-clia-pt-competency': {
+        const includePoct = boolInput(payload, 'includePoct') !== false;
+        const [assays, ptEvents, envLogs, competencies, lots] = await Promise.all([
+          listAssays(),
+          listPtEvents(),
+          listEnvSensorLogs(),
+          listStaffCompetencies(),
+          listAllReagentLots(),
+        ]);
+
+        const codeById = new Map(assays.map((a) => [a.id, a.code]));
+        const grouped = new Map<string, typeof ptEvents>();
+        for (const p of ptEvents) {
+          const code = codeById.get(p.assayId) ?? p.assayId;
+          const arr = grouped.get(code) ?? [];
+          arr.push(p);
+          grouped.set(code, arr);
+        }
+        const ptStreaks = Array.from(grouped.entries()).map(([code, evs]) =>
+          evaluateRollingPtStreak(code, evs),
+        );
+
+        const poctComparability = includePoct
+          ? evaluatePoctComparability({
+              deviceId: 'POCT-ICU-04',
+              assayCode: 'GLU',
+              maxAllowableDiffPct: 10.0,
+              pairedComparisons: [
+                { accessionToken: 'POCT-CMP-01', poctValue: 92, centralLabValue: 90 },
+                { accessionToken: 'POCT-CMP-02', poctValue: 184, centralLabValue: 179 },
+                { accessionToken: 'POCT-CMP-03', poctValue: 248, centralLabValue: 241 },
+              ],
+            })
+          : null;
+
+        return {
+          ok: true,
+          action: moduleKey,
+          clia2025RulebookCounts: {
+            newlyRegulatedAnalytes: NEWLY_REGULATED_CLIA_2025_ANALYTES.length,
+            removedAnalytesRequiringBiannualCheck: REMOVED_CLIA_2025_ANALYTES.length,
+          },
+          ptEvents,
+          ptStreaks,
+          poctComparability,
+          coldChainExcursions: envLogs.filter((e) => e.excursionFlag),
+          quarantinedStorageLots: lots.filter((l) => l.status === 'QUARANTINED_TEMP'),
+          competencies: competencies.map((c) => ({
+            staffCode: c.staffCode,
+            roleType: c.roleType,
+            assayOrPlatform: c.assayOrPlatform,
+            isPoct: c.isPoct,
+            cycleType: c.cycleType,
+            virtualObsUsed: c.virtualObsUsed,
+            assessorQualified: c.assessorQualified,
+            dueDate: c.dueDate,
+            completedDate: c.completedDate,
+            authStatus: c.authStatus,
+          })),
+        };
+      }
+
+      case 'inspect-capa-gate': {
+        const issueKey = strInput(payload, 'issueKey');
+        if (!issueKey) {
+          return { ok: false, action: moduleKey, error: 'issueKey is required (e.g., LAB-1).' };
+        }
+        const capa = await getCapaByJiraKey(issueKey);
+        if (!capa) {
+          return {
+            ok: false,
+            action: moduleKey,
+            error: `No LabVigil CAPA record found for Jira issue key '${issueKey}'.`,
+          };
+        }
+
+        const specimens = await listLookbackSpecimensByCapaId(capa.id);
+        const gate = evaluateCapaGate({
+          jiraIssueKey: capa.jiraIssueKey,
+          sourceType: capa.sourceType,
+          rootCause: capa.rootCause,
+          correctiveAction: capa.correctiveAction,
+          repeatQcVerified: capa.repeatQcVerified,
+          repeatQcRunId: capa.repeatQcRunId,
+          lookbackCompleted: capa.lookbackCompleted,
+          aggregateSpecimenCount: capa.aggregateSpecimenCount,
+          lookbackAccessions: specimens.map((s) => ({
+            accessionToken: s.accessionToken,
+            exceedsRcv: s.exceedsRcv,
+            disposition: s.disposition,
+            clinicianNotifiedAt: s.clinicianNotifiedAt,
+          })),
+          reviewerAccountId: capa.reviewerAccountId,
+          reviewerSignedAt: capa.reviewerSignedAt,
+        });
+
+        return {
+          ok: true,
+          action: moduleKey,
+          jiraIssueKey: capa.jiraIssueKey,
+          sourceType: capa.sourceType,
+          isoClause: capa.isoClause,
+          cliaCitation: capa.cliaCitation,
+          retentionUntil: capa.retentionUntil,
+          gateAllowed: gate.allowed,
+          checklist: gate.checklist,
+          missingRequirements: gate.missingRequirements,
+          suspectedFactors: capa.suspectedFactors.map((f, i) =>
+            wrapUntrustedForRovo(f, `capa.${capa.jiraIssueKey}.clue[${i}]`),
+          ),
+          rootCause: capa.rootCause
+            ? wrapUntrustedForRovo(capa.rootCause, `capa.${capa.jiraIssueKey}.rootCause`)
+            : null,
+          correctiveAction: capa.correctiveAction
+            ? wrapUntrustedForRovo(capa.correctiveAction, `capa.${capa.jiraIssueKey}.correctiveAction`)
+            : null,
+          lookbackSummary: {
+            aggregateSpecimenCount: capa.aggregateSpecimenCount,
+            evaluatedAccessions: specimens.length,
+            rcvBreaches: specimens.filter((s) => s.exceedsRcv),
+          },
+        };
+      }
+
+      case 'verify-audit-ledger': {
+        const limit = Math.max(1, Math.min(100, Math.floor(numInput(payload, 'limit') ?? 10)));
+        const fullChain = await listAuditLedger();
+        const verification = verifyAuditChain(fullChain);
+        const recent = fullChain.slice(-limit);
+
+        return {
+          ok: true,
+          action: moduleKey,
+          verification,
+          recentEntries: recent.map((e) => ({
+            seqNo: e.seqNo,
+            eventId: e.eventId,
+            eventTs: e.eventTs,
+            eventType: e.eventType,
+            entityRef: e.entityRef,
+            prevHash: e.prevHash,
+            entryHash: e.entryHash,
+            payloadNote: wrapUntrustedForRovo(e.payloadJson, `audit_ledger#${e.seqNo}`),
+          })),
+        };
+      }
+
+      case 'create-lab-capa': {
+        const projectKey = strInput(payload, 'projectKey');
+        const assayCode = strInput(payload, 'assayCode');
+        const sourceTypeRaw = strInput(payload, 'sourceType')?.toUpperCase() as
+          | CapaSourceType
+          | undefined;
+        const summary = strInput(payload, 'summary');
+
+        if (!assayCode || !sourceTypeRaw || !summary) {
+          return {
+            ok: false,
+            action: moduleKey,
+            error: 'assayCode, sourceType, and summary are required.',
+          };
+        }
+        if (!VALID_CAPA_SOURCES.has(sourceTypeRaw)) {
+          return {
+            ok: false,
+            action: moduleKey,
+            error: `Invalid sourceType '${sourceTypeRaw}'. Must be WESTGARD_REJECT, PT_FAIL, LOT_DRIFT, TEMP_EXCURSION, or COMP_LAPSE.`,
+          };
+        }
+        assertNoPhi(summary, 'create-lab-capa.summary');
+        const assay = await getAssayByCode(assayCode);
+        if (!assay) {
+          return { ok: false, action: moduleKey, error: `Assay '${assayCode}' not found.` };
+        }
+
+        const created = await createLinkedCapaWorkflow({
+          assay,
+          sourceType: sourceTypeRaw,
+          summary,
+          projectKey,
+          actorAccountId: accountId ?? 'rovo-user',
+          authMode: accountId ? 'asUser' : 'asApp',
+        });
+
+        return {
+          ok: true,
+          action: moduleKey,
+          capaId: created.capa.id,
+          jiraIssueKey: created.capa.jiraIssueKey,
+          jiraIssueCreated: created.jiraIssueCreated,
+          retentionUntil: created.capa.retentionUntil,
+        };
+      }
+
+      case 'log-corrective-action': {
+        const assayCode = strInput(payload, 'assayCode');
+        const actionCode = strInput(payload, 'actionCode');
+        const note = strInput(payload, 'note');
+        if (!assayCode || !actionCode || !note) {
+          return {
+            ok: false,
+            action: moduleKey,
+            error: 'assayCode, actionCode, and note are required.',
+          };
+        }
+
+        const logged = await logCorrectiveActionWorkflow({
+          assayCode,
+          actionCode,
+          note,
+          actorAccountId: accountId ?? 'rovo-user',
+        });
+
+        return {
+          ok: true,
+          action: moduleKey,
+          assayCode: logged.assay.code,
+          actionCode: logged.marker.actionCode,
+          loggedAt: logged.marker.loggedAt,
+          noteEnvelope: wrapUntrustedForRovo(logged.marker.note, `corrective.${logged.assay.code}`),
+          status: 'CORRECTIVE_ACTION_LOGGED_READY_FOR_RECOVERY_QC',
+        };
+      }
+
+      default:
+        return {
+          ok: false,
+          action: moduleKey,
+          error: `Unsupported Rovo/MCP action '${moduleKey}'.`,
+        };
+    }
+  } catch (error) {
+    if (error instanceof PhiGuardBlockedError) {
+      return {
+        ok: false,
+        action: moduleKey,
+        errorCode: PHI_GUARD_BLOCKED_CODE,
+        error: error.message,
+      };
+    }
+    return {
+      ok: false,
+      action: moduleKey,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
