@@ -8,6 +8,15 @@ import {
   switchRuleMode,
 } from '../api';
 import { CsvImportModal } from '../components/CsvImportModal';
+import {
+  ActivityIcon,
+  AlertTriangleIcon,
+  ChevronRightIcon,
+  LockIcon,
+  SlidersIcon,
+  UnlockIcon,
+  UploadIcon,
+} from '../components/Icons';
 import { LeveyJenningsSvg } from '../components/LeveyJenningsSvg';
 import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { SigmaMatrixSvg } from '../components/SigmaMatrixSvg';
@@ -22,6 +31,20 @@ import type {
   RuleMode,
   SubmitQcRunResponse,
 } from '../types';
+import {
+  ACTION_CODE_LABELS,
+  computePreviewZ,
+  formatGoalPack,
+  formatRuleBadge,
+  formatRuleMode,
+  formatShortDate,
+  formatSigned,
+  formatStatusLabel,
+  formatTimestamp,
+  formatValueWithUnit,
+  getAssayFriendlyName,
+  getAssayUnit,
+} from '../utils/formatters';
 
 interface OverviewIqcViewProps {
   snapshot: FullComplianceSnapshot;
@@ -30,14 +53,6 @@ interface OverviewIqcViewProps {
   onSnapshotChanged: () => Promise<void>;
   onNavigateToCapa?: (issueKey: string) => void;
 }
-
-const ACTION_CODE_LABELS: Record<CorrectiveActionCode, string> = {
-  NEW_REAGENT_LOT: 'Switched / Quarantined Reagent Lot',
-  RECALIBRATED: 'Recalibrated Assay',
-  NEW_QC_VIAL: 'Loaded Fresh QC Vial',
-  PROBE_MAINTENANCE: 'Performed Sample Probe / Optics Maintenance',
-  CONTROL_RECONSTITUTED: 'Reconstituted Fresh Lyophilized Control',
-};
 
 function computeDefaultRunInputs(
   assay: LabAssayRecord,
@@ -96,6 +111,7 @@ export function OverviewIqcView({
   const l1Sd = activeL1Limit?.targetSd ?? 0.1;
   const l2Mean = activeL2Limit?.targetMean ?? 9.5;
   const l2Sd = activeL2Limit?.targetSd ?? 0.15;
+  const unit = getAssayUnit(assay.code);
 
   const [l1Input, setL1Input] = useState('6.24');
   const [l2Input, setL2Input] = useState('9.72');
@@ -153,26 +169,28 @@ export function OverviewIqcView({
     }
   }, [assay.code, limLevelNo, limitVersions]);
 
-  const latestRun = runs[runs.length - 1] ?? null;
-  const openCapas = snapshot.capas.filter((c) => !c.gateReady).length;
-  const overdueStaff = snapshot.staffEvaluations.filter(
-    (s) => s.authStatus === 'OVERDUE_HOLD',
-  ).length;
-  const driftHolds = snapshot.reagentLots.filter((l) =>
-    l.status.includes('QUARANTINED'),
-  ).length;
-  const selectedLotNumber =
-    lots.find((l) => l.id === selectedLotId)?.lotNumber ?? lots[0]?.lotNumber;
+  const orderedRuns = useMemo(
+    () => runs.slice().sort((a, b) => a.runSeq - b.runSeq),
+    [runs],
+  );
+  const latestRun = orderedRuns[orderedRuns.length - 1] ?? null;
 
-  const activeLimitSummary = activeL1Limit && activeL2Limit
-    ? `L1 μ=${activeL1Limit.targetMean} (1s=${activeL1Limit.targetSd}, ${activeL1Limit.statsSource}) • L2 μ=${activeL2Limit.targetMean} (1s=${activeL2Limit.targetSd})`
-    : undefined;
+  const selectedLot = lots.find((l) => l.id === selectedLotId) ?? lots[lots.length - 1];
+  const selectedLotNumber = selectedLot?.lotNumber;
+
+  const activeLimitSummary =
+    activeL1Limit && activeL2Limit
+      ? `L1 Target ${activeL1Limit.targetMean} ${unit === '%' ? '%' : unit} (±1s = ${activeL1Limit.targetSd}) • L2 Target ${activeL2Limit.targetMean} ${unit === '%' ? '%' : unit} (±1s = ${activeL2Limit.targetSd})`
+      : undefined;
+
+  const previewL1 = computePreviewZ(l1Input, l1Mean, l1Sd);
+  const previewL2 = computePreviewZ(l2Input, l2Mean, l2Sd);
 
   const handleSubmitRun = async () => {
     const v1 = Number(l1Input);
     const v2 = Number(l2Input);
     if (!Number.isFinite(v1) || !Number.isFinite(v2)) {
-      setErrorMsg('Enter valid finite numeric values for both Level 1 and Level 2 QC.');
+      setErrorMsg('Enter valid numeric values for both Level 1 and Level 2 controls.');
       return;
     }
     setSubmitting(true);
@@ -231,9 +249,8 @@ export function OverviewIqcView({
     }
   };
 
-  const handleToggleRuleMode = async () => {
-    const nextMode: RuleMode =
-      assay.ruleMode === 'CLASSIC_MULTIRULE' ? 'WESTGARD_SIGMA' : 'CLASSIC_MULTIRULE';
+  const handleSelectRuleMode = async (nextMode: RuleMode) => {
+    if (nextMode === assay.ruleMode) return;
     setSwitchingRuleMode(true);
     setErrorMsg(null);
     try {
@@ -255,7 +272,7 @@ export function OverviewIqcView({
     const sd = Number(limSd);
     const n = Number(limBaselineN);
     if (!Number.isFinite(mean) || !Number.isFinite(sd) || sd <= 0 || !Number.isFinite(n) || n < 1) {
-      setErrorMsg('Enter finite Target Mean, strictly positive Target SD (> 0), and Baseline N (>= 1).');
+      setErrorMsg('Enter a valid Target Mean, positive Target 1s (> 0), and Baseline N (≥ 1).');
       return;
     }
     setSavingLimit(true);
@@ -285,234 +302,377 @@ export function OverviewIqcView({
 
   const isLockedWithoutAction =
     assay.lockStatus === 'OUT_OF_CONTROL' && !pendingAction;
+  const hasUnverifiedStats =
+    activeL1Limit?.statsSource === 'MFR_UNVERIFIED' ||
+    activeL2Limit?.statsSource === 'MFR_UNVERIFIED';
 
   return (
     <div className="lv-stack">
-      {/* KPI Overview Strip */}
-      <div className="lv-grid-metrics">
+      {/* 1. Multi-Department Assay Roster Selector (FIRST, so selection drives everything below!) */}
+      <section className="lv-roster-bar" aria-label="Monitored assays">
+        <div className="lv-roster-header">
+          <span className="lv-section-eyebrow">
+            Select Monitored Assay ({snapshot.assays.length})
+          </span>
+          <div className="lv-actions-row" style={{ gap: '12px', fontSize: '11.5px', color: 'var(--lv-text-muted)' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+              <span className="lv-status-orb" /> In Control
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+              <span className="lv-status-orb is-warn" /> Early Warning
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+              <span className="lv-status-orb is-danger" /> On Hold
+            </span>
+          </div>
+        </div>
+
+        <div className="lv-assay-roster" role="tablist" aria-label="Assay selector">
+          {snapshot.assays.map((item) => {
+            const isSelected = item.code === assay.code;
+            const itemRuns = snapshot.qcRunsByAssay[item.code] ?? [];
+            const itemLatest = itemRuns[itemRuns.length - 1];
+            const isLocked = item.lockStatus !== 'IN_CONTROL';
+            const hasWarning = !isLocked && itemLatest?.verdict === 'WARNING';
+
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                id={`lv-assay-tab-${item.code}`}
+                aria-selected={isSelected}
+                className={`lv-assay-card ${isSelected ? 'is-selected' : ''} ${isLocked ? 'is-locked' : ''}`}
+                onClick={() => onSelectAssayCode(item.code)}
+              >
+                <div className="lv-assay-card-top">
+                  <span className="lv-assay-code-wrap">
+                    <span
+                      className={`lv-status-orb ${
+                        isLocked ? 'is-danger' : hasWarning ? 'is-warn' : ''
+                      }`}
+                    />
+                    <span className="lv-assay-code">{item.code}</span>
+                  </span>
+                  {item.sigmaScore !== null && (
+                    <span className="lv-assay-sigma">{item.sigmaScore.toFixed(1)}σ</span>
+                  )}
+                </div>
+                <div className="lv-assay-name">
+                  {getAssayFriendlyName(item.code, item.name)}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2. Symmetric 4-Column Selected Assay Operational Summary */}
+      <section className="lv-kpi-grid" aria-label={`${assay.code} summary metrics`}>
         <div className="lv-metric-tile">
-          <div className="lv-metric-label">{assay.code} Assay Lock</div>
-          <div className="lv-metric-value" style={{ fontSize: '15px', marginTop: '6px' }}>
-            <StatusBadge status={assay.lockStatus} />
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Assay Status</span>
+            <StatusBadge status={assay.lockStatus} compact />
+          </div>
+          <div className="lv-metric-value" style={{ fontSize: '18px' }}>
+            {getAssayFriendlyName(assay.code, assay.name)}
           </div>
           <div className="lv-metric-note">
-            {assay.department} • {assay.analyzerId}
+            {assay.department} · {assay.analyzerId}
           </div>
         </div>
 
         <div className="lv-metric-tile">
-          <div className="lv-metric-label">Latest Run &amp; Rules</div>
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Latest QC Run</span>
+            {latestRun && <StatusBadge status={latestRun.verdict} compact />}
+          </div>
           <div className="lv-metric-value lv-mono">
-            {latestRun ? `Run #${latestRun.runSeq}` : 'None'}
+            {latestRun ? `Run #${latestRun.runSeq}` : 'No Runs'}
           </div>
           <div className="lv-metric-note">
             {latestRun
-              ? `${latestRun.verdict}${latestRun.warnings.length > 0 ? ` (${latestRun.warnings.map((w) => w.rule).join(', ')})` : ''}`
-              : 'No runs evaluated'}
+              ? `L1 ${formatValueWithUnit(latestRun.l1Value, assay.code)} · L2 ${formatValueWithUnit(latestRun.l2Value, assay.code)}`
+              : 'Submit a daily QC run to begin'}
           </div>
         </div>
 
         <div className="lv-metric-tile">
-          <div className="lv-metric-label">Six-Sigma ({assay.goalPack})</div>
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Six-Sigma ({formatGoalPack(assay.goalPack)})</span>
+            <span className="lv-meta-tag lv-mono">TEa ±{assay.teaPct.toFixed(1)}%</span>
+          </div>
           <div className="lv-metric-value lv-mono">
             {assay.sigmaScore !== null ? `${assay.sigmaScore.toFixed(2)}σ` : '—'}
           </div>
           <div className="lv-metric-note">
-            TEa {assay.teaPct.toFixed(2)}% • {assay.activeRules.join(', ')}
+            {formatRuleMode(assay.ruleMode)} ({assay.activeRules.length} active rules)
           </div>
         </div>
 
         <div className="lv-metric-tile">
-          <div className="lv-metric-label">Quarantined Lots</div>
-          <div className="lv-metric-value lv-mono">{driftHolds}</div>
-          <div className="lv-metric-note">EP26 cumulative &amp; cold-chain holds</div>
-        </div>
-
-        <div className="lv-metric-tile">
-          <div className="lv-metric-label">Open CAPAs / Holds</div>
-          <div className="lv-metric-value lv-mono">
-            {openCapas} / {overdueStaff}
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Active Lot &amp; Targets</span>
+            <StatusBadge
+              status={hasUnverifiedStats ? 'MFR_UNVERIFIED' : 'LAB_20PT'}
+              label={hasUnverifiedStats ? 'Insert Limits' : '20-pt Verified'}
+              compact
+            />
           </div>
-          <div className="lv-metric-note">Open CAPA gates • Staff auth holds</div>
+          <div className="lv-metric-value lv-mono" style={{ fontSize: '16.5px' }}>
+            {selectedLot?.lotNumber ?? 'Default Lot'}
+          </div>
+          <div className="lv-metric-note">
+            {selectedLot ? formatStatusLabel(selectedLot.status) : 'Active reagent'}
+          </div>
         </div>
-      </div>
+      </section>
 
-      {/* Multi-department Assay Selector Strip */}
-      <div className="lv-assay-strip" role="tablist" aria-label="Assay workspace selector">
-        {snapshot.assays.map((item) => {
-          const isSelected = item.code === assay.code;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={isSelected}
-              className={`lv-assay-pill ${isSelected ? 'is-selected' : ''}`}
-              onClick={() => onSelectAssayCode(item.code)}
-            >
-              <strong className="lv-mono">{item.code}</strong>
-              <span style={{ color: 'var(--lv-text-muted)', fontSize: '11px' }}>
-                {item.sigmaScore !== null ? `${item.sigmaScore.toFixed(1)}σ` : ''}
-              </span>
-              <StatusBadge status={item.lockStatus} />
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Main Split Workspace */}
-      <div className="lv-grid-2col">
+      {/* 3. Main 2-Column Analytical Workbench */}
+      <div className="lv-workbench">
+        {/* Left Primary Column: Control Plot + Six-Sigma Matrix */}
         <div className="lv-stack">
           <LeveyJenningsSvg
             assayCode={assay.code}
+            assayName={getAssayFriendlyName(assay.code, assay.name)}
             runs={runs}
             reagentLots={lots}
+            limitVersions={limitVersions}
             activeLimitLabel={activeLimitSummary}
           />
 
-          {/* Recent QC Runs Table */}
-          <div className="lv-card">
-            <div className="lv-card-header">
-              <div>
-                <h3 className="lv-card-title">{assay.code} QC Evaluation History</h3>
-                <p className="lv-card-subtitle">
-                  Policy {assay.policyVersion} ({assay.ruleMode.replace(/_/g, ' ')})
-                </p>
-              </div>
-              <div className="lv-actions-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
-                <button
-                  type="button"
-                  className="lv-btn lv-btn-sm"
-                  disabled={switchingRuleMode}
-                  onClick={handleToggleRuleMode}
-                  title="Toggle between Classic Multirule (includes 1_2s warning) and Westgard Sigma Mode"
-                >
-                  {switchingRuleMode
-                    ? 'Switching Rules…'
-                    : assay.ruleMode === 'CLASSIC_MULTIRULE'
-                      ? 'Mode: Classic → Sigma'
-                      : 'Mode: Sigma → Classic'}
-                </button>
-                <button
-                  type="button"
-                  className="lv-btn lv-btn-sm"
-                  onClick={() => setShowLimitEditor((v) => !v)}
-                >
-                  {showLimitEditor ? 'Hide Control Limits' : `Control Limits (${limitVersions.length})`}
-                </button>
-                <button
-                  type="button"
-                  className="lv-btn lv-btn-sm"
-                  onClick={() => setCsvModalOpen(true)}
-                >
-                  Import CSV IQC
-                </button>
-                <RovoLaunchButton
-                  compact
-                  prompt={`Inspect ${assay.code} QC status (lock=${assay.lockStatus}, sigma=${assay.sigmaScore ?? 'N/A'}), Westgard violations, and EP26 lot drift clues without PHI.`}
-                />
-              </div>
-            </div>
-
-            <div className="lv-table-wrap">
-              <table className="lv-table">
-                <thead>
-                  <tr>
-                    <th>Seq</th>
-                    <th>Timestamp</th>
-                    <th>L1 (Z)</th>
-                    <th>L2 (Z)</th>
-                    <th>Verdict</th>
-                    <th>Rules</th>
-                    <th>Intervention / CAPA</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {runs
-                    .slice()
-                    .sort((a, b) => b.runSeq - a.runSeq)
-                    .map((r) => (
-                      <tr key={r.id}>
-                        <td className="lv-mono" style={{ fontWeight: 700 }}>
-                          R{r.runSeq}
-                        </td>
-                        <td className="lv-mono" style={{ fontSize: '11px' }}>
-                          {r.runTimestamp.replace('T', ' ').slice(0, 19)}
-                        </td>
-                        <td className="lv-mono">
-                          {r.l1Value.toFixed(2)} ({r.l1Z >= 0 ? `+${r.l1Z.toFixed(2)}` : r.l1Z.toFixed(2)})
-                        </td>
-                        <td className="lv-mono">
-                          {r.l2Value.toFixed(2)} ({r.l2Z >= 0 ? `+${r.l2Z.toFixed(2)}` : r.l2Z.toFixed(2)})
-                        </td>
-                        <td>
-                          <StatusBadge status={r.verdict} />
-                        </td>
-                        <td className="lv-mono" style={{ fontSize: '11px' }}>
-                          {[...r.rejections, ...r.warnings].map((w) => w.rule).join(', ') || '—'}
-                        </td>
-                        <td className="lv-mono" style={{ fontSize: '11px' }}>
-                          {r.correctiveActionCode ?? r.linkedCapaKey ?? '—'}
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <SigmaMatrixSvg
+            selectedAssay={assay}
+            allAssays={snapshot.assays}
+            comparisonsByAssay={snapshot.goalPackComparisons}
+            switchingPack={switchingPack}
+            onSwitchGoalPack={handleSwitchGoalPack}
+            onSelectAssayCode={onSelectAssayCode}
+          />
         </div>
 
-        {/* Right Rail: Live IQC Runner, Anti-Repeat Governance & Sigma/QGI */}
-        <div className="lv-stack">
+        {/* Right Bench Action Column: Governance Lock (if locked) + Live Z-Score QC Runner */}
+        <div className="lv-stack lv-workbench-rail">
+          {/* Anti-Repeat Corrective Action Governance Card — Top priority when locked! */}
+          {(assay.lockStatus === 'OUT_OF_CONTROL' || pendingAction) && (
+            <div
+              className="lv-card"
+              style={{
+                borderColor: pendingAction ? 'var(--lv-ok-border)' : 'var(--lv-danger-border)',
+              }}
+            >
+              <div className="lv-card-header" style={{ marginBottom: '12px' }}>
+                <div>
+                  <div className="lv-card-title-group">
+                    {pendingAction ? <UnlockIcon size={16} /> : <LockIcon size={16} />}
+                    <h3 className="lv-card-title">
+                      {pendingAction
+                        ? 'Recovery QC Window Unlocked'
+                        : `Assay on Hold — ${assay.code}`}
+                    </h3>
+                  </div>
+                  <p className="lv-card-subtitle">
+                    {pendingAction
+                      ? 'Corrective intervention documented. Submit a passing recovery QC run below to lift the hold.'
+                      : 'Do not release affected patient results or repeat QC blindly. Log troubleshooting first (42 CFR 493.1256(d)).'}
+                  </p>
+                </div>
+                <StatusBadge
+                  status={pendingAction ? 'IN_CONTROL' : 'BLOCKED_REPEAT'}
+                  label={pendingAction ? 'Ready for Recovery' : 'Hard Locked'}
+                />
+              </div>
+
+              {pendingAction ? (
+                <div className="lv-alert lv-alert-ok">
+                  <div className="lv-alert-title">
+                    Logged: {ACTION_CODE_LABELS[pendingAction.actionCode]}
+                  </div>
+                  <div style={{ fontSize: '12.5px' }}>{pendingAction.note}</div>
+                  <div style={{ fontSize: '11.5px', marginTop: '5px', opacity: 0.9 }}>
+                    Recorded {formatTimestamp(pendingAction.loggedAt)}
+                  </div>
+                </div>
+              ) : (
+                <div className="lv-stack-sm">
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-action-code">
+                      Corrective Intervention Performed
+                    </label>
+                    <select
+                      id="lv-action-code"
+                      className="lv-select"
+                      value={actionCode}
+                      onChange={(e) => setActionCode(e.target.value as CorrectiveActionCode)}
+                    >
+                      {(Object.keys(ACTION_CODE_LABELS) as CorrectiveActionCode[]).map((code) => (
+                        <option key={code} value={code}>
+                          {ACTION_CODE_LABELS[code]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lv-field">
+                    <div className="lv-label-row">
+                      <label className="lv-label" htmlFor="lv-action-note">
+                        Troubleshooting Note
+                      </label>
+                      <span className="lv-hint">Zero-PHI</span>
+                    </div>
+                    <textarea
+                      id="lv-action-note"
+                      className="lv-textarea"
+                      style={{ minHeight: '76px' }}
+                      value={actionNote}
+                      onChange={(e) => setActionNote(e.target.value)}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    className="lv-btn lv-btn-primary lv-btn-block"
+                    disabled={loggingAction || !actionNote.trim()}
+                    onClick={handleLogCorrectiveAction}
+                  >
+                    <UnlockIcon size={14} />
+                    <span>
+                      {loggingAction
+                        ? 'Recording Intervention…'
+                        : 'Log Intervention & Unlock Recovery QC'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Live Bench QC Run Entry Card */}
           <div className="lv-card">
-            <div className="lv-card-header">
+            <div className="lv-card-header" style={{ marginBottom: '12px' }}>
               <div>
-                <h3 className="lv-card-title">Evaluate QC Run ({assay.code})</h3>
+                <div className="lv-card-title-group">
+                  <ActivityIcon size={16} />
+                  <h3 className="lv-card-title">Evaluate Daily QC Run</h3>
+                  <span className="lv-meta-tag lv-mono">Run #{runs.length + 1}</span>
+                </div>
                 <p className="lv-card-subtitle">
                   {assay.code === 'HBA1C' && runs.length === 9 && assay.lockStatus === 'IN_CONTROL'
-                    ? 'Run 9 holds 1_2s warning — pre-filled Run 10 (6.24 / 9.72) triggers 2_2s rejection.'
+                    ? 'Run #9 triggered an early 1-2s warning. Evaluating 6.24% / 9.72% demonstrates a consecutive 2-2s rejection.'
                     : isLockedWithoutAction
-                      ? 'Assay OUT_OF_CONTROL — repeat run without logged troubleshooting triggers REPEAT_QC_BLOCKED.'
+                      ? 'Submitting without a logged corrective action above will be blocked by Anti-Repeat governance.'
                       : pendingAction
-                        ? `Corrective action (${pendingAction.actionCode}) logged — submit recovery QC to unlock.`
-                        : 'Submit Level 1 & Level 2 control values for deterministic Westgard Sigma check.'}
+                        ? 'Enter post-intervention recovery control values to verify return to control.'
+                        : `Enter Level 1 & Level 2 measurements in ${unit} for deterministic Westgard evaluation.`}
                 </p>
               </div>
             </div>
 
-            <div className="lv-field-grid" style={{ marginBottom: '10px' }}>
-              <div className="lv-field">
-                <label className="lv-label" htmlFor="lv-qc-l1">
-                  Level 1 Control Value
-                </label>
-                <input
-                  id="lv-qc-l1"
-                  type="number"
-                  step="0.01"
-                  className="lv-input lv-mono"
-                  value={l1Input}
-                  onChange={(e) => setL1Input(e.target.value)}
-                />
+            {/* Level 1 & Level 2 Entry Wells with Live Z-Score Preview */}
+            <div className="lv-qc-entry-grid" style={{ marginBottom: '12px' }}>
+              <div
+                className={`lv-control-box ${
+                  previewL1.valid && previewL1.tone === 'danger'
+                    ? 'is-danger'
+                    : previewL1.valid && previewL1.tone === 'warn'
+                      ? 'is-warn'
+                      : ''
+                }`}
+              >
+                <div className="lv-label-row">
+                  <label className="lv-label" htmlFor="lv-qc-l1">
+                    Level 1 (Normal)
+                  </label>
+                  {previewL1.valid && (
+                    <StatusBadge
+                      status="ACTIVE"
+                      toneOverride={previewL1.tone}
+                      label={`Z ${formatSigned(previewL1.z, 2, 's')}`}
+                      compact
+                    />
+                  )}
+                </div>
+                <div className="lv-control-input-wrap">
+                  <input
+                    id="lv-qc-l1"
+                    type="number"
+                    step="0.01"
+                    className="lv-control-input"
+                    value={l1Input}
+                    onChange={(e) => setL1Input(e.target.value)}
+                  />
+                  <span className="lv-control-unit">{unit}</span>
+                </div>
+                <div className="lv-control-meta">
+                  <span className="lv-mono">
+                    μ {l1Mean} ± {l1Sd}
+                  </span>
+                  <span>{previewL1.valid ? previewL1.zoneLabel : 'Enter value'}</span>
+                </div>
               </div>
-              <div className="lv-field">
-                <label className="lv-label" htmlFor="lv-qc-l2">
-                  Level 2 Control Value
-                </label>
-                <input
-                  id="lv-qc-l2"
-                  type="number"
-                  step="0.01"
-                  className="lv-input lv-mono"
-                  value={l2Input}
-                  onChange={(e) => setL2Input(e.target.value)}
-                />
+
+              <div
+                className={`lv-control-box ${
+                  previewL2.valid && previewL2.tone === 'danger'
+                    ? 'is-danger'
+                    : previewL2.valid && previewL2.tone === 'warn'
+                      ? 'is-warn'
+                      : ''
+                }`}
+              >
+                <div className="lv-label-row">
+                  <label className="lv-label" htmlFor="lv-qc-l2">
+                    Level 2 (Abnormal)
+                  </label>
+                  {previewL2.valid && (
+                    <StatusBadge
+                      status="ACTIVE"
+                      toneOverride={previewL2.tone}
+                      label={`Z ${formatSigned(previewL2.z, 2, 's')}`}
+                      compact
+                    />
+                  )}
+                </div>
+                <div className="lv-control-input-wrap">
+                  <input
+                    id="lv-qc-l2"
+                    type="number"
+                    step="0.01"
+                    className="lv-control-input"
+                    value={l2Input}
+                    onChange={(e) => setL2Input(e.target.value)}
+                  />
+                  <span className="lv-control-unit">{unit}</span>
+                </div>
+                <div className="lv-control-meta">
+                  <span className="lv-mono">
+                    μ {l2Mean} ± {l2Sd}
+                  </span>
+                  <span>{previewL2.valid ? previewL2.zoneLabel : 'Enter value'}</span>
+                </div>
               </div>
             </div>
 
-            <div className="lv-field" style={{ marginBottom: '10px' }}>
-              <label className="lv-label" htmlFor="lv-qc-lot">
-                Active Reagent Lot
-              </label>
+            <div className="lv-field" style={{ marginBottom: '12px' }}>
+              <div className="lv-label-row">
+                <label className="lv-label" htmlFor="lv-qc-lot">
+                  Reagent Lot in Use
+                </label>
+                {selectedLot?.status.includes('QUARANTINED') && (
+                  <span
+                    style={{
+                      fontSize: '11px',
+                      fontWeight: 650,
+                      color: 'var(--lv-warn)',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    <AlertTriangleIcon size={12} /> Quarantined Lot Selected
+                  </span>
+                )}
+              </div>
               <select
                 id="lv-qc-lot"
                 className="lv-select lv-mono"
@@ -521,37 +681,77 @@ export function OverviewIqcView({
               >
                 {lots.map((l) => (
                   <option key={l.id} value={l.id}>
-                    {l.lotNumber} ({l.status.replace(/_/g, ' ')})
+                    {l.lotNumber} — {formatStatusLabel(l.status)}
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
+            <div className="lv-stack-sm" style={{ gap: '8px' }}>
               <button
                 type="button"
-                className="lv-btn lv-btn-primary"
+                id="lv-submit-qc-run-btn"
+                className="lv-btn lv-btn-primary lv-btn-block"
+                style={{ minHeight: '44px' }}
                 disabled={submitting}
                 onClick={handleSubmitRun}
               >
-                {submitting ? 'Evaluating Westgard Rules…' : `Submit Run #${runs.length + 1}`}
+                <span>
+                  {submitting
+                    ? 'Evaluating Westgard Rules…'
+                    : `Evaluate ${assay.code} Run #${runs.length + 1}`}
+                </span>
               </button>
-              {assay.code === 'HBA1C' && assay.lockStatus === 'IN_CONTROL' && (
+
+              <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
+                {assay.code === 'HBA1C' && assay.lockStatus === 'IN_CONTROL' ? (
+                  <button
+                    type="button"
+                    className="lv-btn lv-btn-sm"
+                    onClick={() => {
+                      setL1Input('6.24');
+                      setL2Input('9.72');
+                    }}
+                  >
+                    Preset 2-2s Demo (6.24 / 9.72)
+                  </button>
+                ) : assay.code === 'HBA1C' && pendingAction ? (
+                  <button
+                    type="button"
+                    className="lv-btn lv-btn-sm"
+                    onClick={() => {
+                      setL1Input('6.02');
+                      setL2Input('9.51');
+                    }}
+                  >
+                    Preset Recovery (6.02 / 9.51)
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="lv-btn lv-btn-sm"
+                    onClick={() => {
+                      setL1Input(l1Mean.toFixed(2));
+                      setL2Input(l2Mean.toFixed(2));
+                    }}
+                  >
+                    Fill Target Means
+                  </button>
+                )}
+
                 <button
                   type="button"
                   className="lv-btn lv-btn-sm"
-                  onClick={() => {
-                    setL1Input('6.24');
-                    setL2Input('9.72');
-                  }}
+                  onClick={() => setCsvModalOpen(true)}
                 >
-                  Preset Run 10 (6.24 / 9.72)
+                  <UploadIcon size={13} />
+                  <span>Batch CSV Import</span>
                 </button>
-              )}
+              </div>
             </div>
 
             {errorMsg && (
-              <div className="lv-alert lv-alert-danger" style={{ marginTop: '10px' }}>
+              <div className="lv-alert lv-alert-danger" style={{ marginTop: '12px' }}>
                 {errorMsg}
               </div>
             )}
@@ -565,292 +765,358 @@ export function OverviewIqcView({
                       ? 'lv-alert-warn'
                       : 'lv-alert-danger'
                 }`}
-                style={{ marginTop: '10px' }}
+                style={{ marginTop: '12px' }}
               >
-                <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
+                <div className="lv-actions-row" style={{ justifyContent: 'space-between', marginBottom: '4px' }}>
                   <strong>
-                    Run #{lastResult.run.runSeq} → {lastResult.errorCode ?? lastResult.verdict}
+                    Run #{lastResult.run.runSeq} Evaluated
                   </strong>
-                  <StatusBadge status={lastResult.verdict} />
+                  <StatusBadge status={lastResult.errorCode ?? lastResult.verdict} compact />
                 </div>
-                <div style={{ marginTop: '4px' }}>{lastResult.explanation}</div>
+                <div style={{ fontSize: '12.5px' }}>{lastResult.explanation}</div>
+
                 {lastResult.unverifiedStatsNotice && (
                   <div style={{ marginTop: '6px', fontSize: '11.5px', fontWeight: 600 }}>
-                    42 CFR 493.1256(d)(10) Advisory: Evaluated using unverified manufacturer package-insert limits (MFR_UNVERIFIED). Establish a 20-point in-house laboratory Mean &amp; SD.
+                    CLIA 42 CFR 493.1256(d)(10) Advisory: Evaluated against unverified manufacturer package-insert limits. Establish a 20-point in-house laboratory Mean &amp; SD.
                   </div>
                 )}
+
                 {lastResult.contributingClues.length > 0 && (
-                  <div style={{ marginTop: '6px', fontSize: '11.5px' }}>
-                    <strong>Investigation Clue:</strong> {lastResult.contributingClues.join(' • ')}
+                  <div style={{ marginTop: '6px', fontSize: '12px' }}>
+                    <strong>Contributing Clue:</strong> {lastResult.contributingClues.join(' • ')}
                   </div>
                 )}
+
                 {lastResult.createdCapa && onNavigateToCapa && (
-                  <div style={{ marginTop: '8px' }}>
+                  <div style={{ marginTop: '10px' }}>
                     <button
                       type="button"
                       className="lv-btn lv-btn-sm lv-btn-danger"
                       onClick={() => onNavigateToCapa(lastResult.createdCapa!.jiraIssueKey)}
                     >
-                      Open Linked Jira CAPA ({lastResult.createdCapa.jiraIssueKey})
+                      <span>Open CAPA Investigation ({lastResult.createdCapa.jiraIssueKey})</span>
+                      <ChevronRightIcon size={13} />
                     </button>
                   </div>
                 )}
               </div>
             )}
           </div>
-
-          {/* Anti-Repeat Corrective Action Unlock Box */}
-          {(assay.lockStatus === 'OUT_OF_CONTROL' || pendingAction) && (
-            <div className="lv-card">
-              <div className="lv-card-header">
-                <div>
-                  <h3 className="lv-card-title">
-                    Anti-Repeat Governance Unlock ({assay.code})
-                  </h3>
-                  <p className="lv-card-subtitle">
-                    CLIA 42 CFR 493.1256(d): troubleshoot root condition before repeating failed QC.
-                  </p>
-                </div>
-                <StatusBadge
-                  status={pendingAction ? 'IN_CONTROL' : 'BLOCKED_REPEAT'}
-                  label={pendingAction ? 'RECOVERY UNLOCKED' : 'HARD LOCKED'}
-                />
-              </div>
-
-              {pendingAction ? (
-                <div className="lv-alert lv-alert-ok">
-                  <div className="lv-alert-title">
-                    Corrective Action Logged ({pendingAction.actionCode})
-                  </div>
-                  <div>{pendingAction.note}</div>
-                  <div className="lv-mono" style={{ fontSize: '11px', marginTop: '4px' }}>
-                    Submit recovery QC above (e.g. L1=6.02, L2=9.51) to return {assay.code} to IN CONTROL.
-                  </div>
-                </div>
-              ) : (
-                <div className="lv-stack" style={{ gap: '8px' }}>
-                  <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-action-code">
-                      Intervention Type
-                    </label>
-                    <select
-                      id="lv-action-code"
-                      className="lv-select"
-                      value={actionCode}
-                      onChange={(e) => setActionCode(e.target.value as CorrectiveActionCode)}
-                    >
-                      {(Object.keys(ACTION_CODE_LABELS) as CorrectiveActionCode[]).map((code) => (
-                        <option key={code} value={code}>
-                          {ACTION_CODE_LABELS[code]} ({code})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-action-note">
-                      De-Identified Troubleshooting Note (Zero-PHI)
-                    </label>
-                    <textarea
-                      id="lv-action-note"
-                      className="lv-textarea"
-                      value={actionNote}
-                      onChange={(e) => setActionNote(e.target.value)}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    className="lv-btn lv-btn-primary"
-                    disabled={loggingAction || !actionNote.trim()}
-                    onClick={handleLogCorrectiveAction}
-                  >
-                    {loggingAction ? 'Recording Intervention…' : 'Log Corrective Action & Unlock Repeat QC'}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          <SigmaMatrixSvg
-            selectedAssay={assay}
-            allAssays={snapshot.assays}
-            comparisonsByAssay={snapshot.goalPackComparisons}
-            switchingPack={switchingPack}
-            onSwitchGoalPack={handleSwitchGoalPack}
-          />
         </div>
       </div>
 
-      {showLimitEditor && (
-        <div className="lv-card">
-          <div className="lv-card-header">
-            <div>
-              <h3 className="lv-card-title">
-                Control Lots &amp; Versioned Target Limits ({assay.code})
-              </h3>
-              <p className="lv-card-subtitle">
-                Creating a new Mean/1s version or swapping a QC control lot closes the prior version at effectiveFrom so historical Z-scores never drift retroactively (42 CFR 493.1256(d)(10)).
-              </p>
+      {/* 4. Full-Width QC Evaluation History & Policy Controls */}
+      <div className="lv-card">
+        <div className="lv-card-header">
+          <div>
+            <div className="lv-card-title-group">
+              <h3 className="lv-card-title">{assay.code} QC Evaluation Log</h3>
+              <span className="lv-meta-tag">Policy {assay.policyVersion}</span>
             </div>
-            <button
-              type="button"
-              className="lv-btn lv-btn-sm"
-              onClick={() => setShowLimitEditor(false)}
-            >
-              Close
-            </button>
+            <p className="lv-card-subtitle">
+              Complete run chronology with locked Z-scores, rule evaluations, and linked corrective actions
+            </p>
           </div>
 
-          {(activeL1Limit?.statsSource === 'MFR_UNVERIFIED' ||
-            activeL2Limit?.statsSource === 'MFR_UNVERIFIED') && (
-            <div className="lv-alert lv-alert-warn" style={{ marginBottom: '12px' }}>
-              <strong>Unverified Manufacturer Package-Insert Limits Active:</strong> Establish a 20-point in-house laboratory Mean &amp; SD (`LAB_20PT`) per 42 CFR 493.1256(d)(10).
-            </div>
-          )}
-
-          <div className="lv-grid-2col">
-            <div className="lv-table-wrap">
-              <table className="lv-table">
-                <thead>
-                  <tr>
-                    <th>Level</th>
-                    <th>Control Lot</th>
-                    <th>Mean / 1s</th>
-                    <th>Stats Source</th>
-                    <th>Effective Window</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {limitVersions.map((lv) => {
-                    const cLot = controlLots.find((c) => c.id === lv.controlLotId);
-                    const isCurrent = !lv.effectiveTo;
-                    return (
-                      <tr key={lv.id}>
-                        <td className="lv-mono" style={{ fontWeight: 700 }}>
-                          L{lv.levelNo}
-                        </td>
-                        <td className="lv-mono" style={{ fontSize: '11.5px' }}>
-                          {cLot?.lotNumber ?? lv.controlLotId}
-                          {cLot && !cLot.isActive ? ' (Retired)' : ''}
-                        </td>
-                        <td className="lv-mono">
-                          μ={lv.targetMean} / 1s={lv.targetSd}
-                        </td>
-                        <td>
-                          <StatusBadge
-                            status={lv.statsSource === 'LAB_20PT' ? 'PASS' : 'WARNING'}
-                            label={`${lv.statsSource} (n=${lv.baselineN})`}
-                          />
-                        </td>
-                        <td className="lv-mono" style={{ fontSize: '11px' }}>
-                          {lv.effectiveFrom.slice(0, 10)} → {isCurrent ? 'ACTIVE' : lv.effectiveTo?.slice(0, 10)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="lv-stack" style={{ gap: '8px' }}>
-              <div className="lv-grid-2col">
-                <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-lim-level">
-                    Control Level
-                  </label>
-                  <select
-                    id="lv-lim-level"
-                    className="lv-select lv-mono"
-                    value={limLevelNo}
-                    onChange={(e) => setLimLevelNo(Number(e.target.value) as ControlLevelNo)}
-                  >
-                    <option value={1}>Level 1 (Normal)</option>
-                    <option value={2}>Level 2 (Abnormal)</option>
-                    {assay.controlLevels === 3 && <option value={3}>Level 3 (High)</option>}
-                  </select>
-                </div>
-                <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-lim-source">
-                    Statistics Source
-                  </label>
-                  <select
-                    id="lv-lim-source"
-                    className="lv-select lv-mono"
-                    value={limStatsSource}
-                    onChange={(e) => setLimStatsSource(e.target.value as ControlStatsSource)}
-                  >
-                    <option value="LAB_20PT">LAB_20PT (Verified ≥20 pts)</option>
-                    <option value="MFR_UNVERIFIED">MFR_UNVERIFIED (Package Insert)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="lv-grid-3col">
-                <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-lim-mean">
-                    Target Mean (μ)
-                  </label>
-                  <input
-                    id="lv-lim-mean"
-                    type="number"
-                    step="0.01"
-                    className="lv-input lv-mono"
-                    value={limMean}
-                    onChange={(e) => setLimMean(e.target.value)}
-                  />
-                </div>
-                <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-lim-sd">
-                    Target 1s
-                  </label>
-                  <input
-                    id="lv-lim-sd"
-                    type="number"
-                    step="0.001"
-                    className="lv-input lv-mono"
-                    value={limSd}
-                    onChange={(e) => setLimSd(e.target.value)}
-                  />
-                </div>
-                <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-lim-n">
-                    Baseline N
-                  </label>
-                  <input
-                    id="lv-lim-n"
-                    type="number"
-                    min={1}
-                    className="lv-input lv-mono"
-                    value={limBaselineN}
-                    onChange={(e) => setLimBaselineN(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="lv-field">
-                <label className="lv-label" htmlFor="lv-lim-lot">
-                  New Control Material Lot Number (optional swap)
-                </label>
-                <input
-                  id="lv-lim-lot"
-                  className="lv-input lv-mono"
-                  placeholder="Leave blank to keep active control lot, or e.g. QC-L1-2027-02"
-                  value={limNewControlLot}
-                  onChange={(e) => setLimNewControlLot(e.target.value)}
-                />
-              </div>
-
+          <div className="lv-actions-row">
+            {/* Clear Segmented Rule Mode Toggle instead of ambiguous arrow button */}
+            <div className="lv-subtabs" role="group" aria-label="Westgard rule mode">
               <button
                 type="button"
-                className="lv-btn lv-btn-primary"
-                disabled={savingLimit}
-                onClick={handleCreateLimitVersion}
+                disabled={switchingRuleMode}
+                className={`lv-subtab ${assay.ruleMode === 'CLASSIC_MULTIRULE' ? 'is-active' : ''}`}
+                onClick={() => handleSelectRuleMode('CLASSIC_MULTIRULE')}
               >
-                {savingLimit ? 'Saving Version…' : `Publish L${limLevelNo} Control Limit Version`}
+                Classic Multirule
+              </button>
+              <button
+                type="button"
+                disabled={switchingRuleMode}
+                className={`lv-subtab ${assay.ruleMode === 'WESTGARD_SIGMA' ? 'is-active' : ''}`}
+                onClick={() => handleSelectRuleMode('WESTGARD_SIGMA')}
+              >
+                Westgard Sigma
               </button>
             </div>
+
+            <button
+              type="button"
+              className={`lv-btn lv-btn-sm ${showLimitEditor ? 'lv-btn-soft' : ''}`}
+              onClick={() => setShowLimitEditor((v) => !v)}
+            >
+              <SlidersIcon size={13} />
+              <span>
+                {showLimitEditor
+                  ? 'Hide Target Limits'
+                  : `Control Limits (${limitVersions.length})`}
+              </span>
+            </button>
+
+            <RovoLaunchButton
+              compact
+              label="Analyze Trend"
+              prompt={`Inspect ${assay.code} QC status (lock=${assay.lockStatus}, sigma=${assay.sigmaScore ?? 'N/A'}), Westgard violations, and EP26 lot drift clues without PHI.`}
+            />
           </div>
         </div>
-      )}
+
+        {/* Collapsible Control Lots & Versioned Target Limits Panel */}
+        {showLimitEditor && (
+          <div className="lv-well" style={{ marginBottom: '16px' }}>
+            <div className="lv-card-header" style={{ marginBottom: '12px' }}>
+              <div>
+                <h4 className="lv-card-title" style={{ fontSize: '14px' }}>
+                  Temporal Control Limit Versioning ({assay.code})
+                </h4>
+                <p className="lv-card-subtitle">
+                  Publishing a new target Mean / 1s closes the previous interval without mutating historical Z-scores (42 CFR 493.1256(d)(10)).
+                </p>
+              </div>
+            </div>
+
+            {hasUnverifiedStats && (
+              <div className="lv-alert lv-alert-warn" style={{ marginBottom: '12px' }}>
+                <strong>Package-Insert Limits Active:</strong> Establish a 20-point in-house laboratory Mean &amp; SD to complete verification.
+              </div>
+            )}
+
+            <div className="lv-grid-2col">
+              <div className="lv-table-wrap">
+                <table className="lv-table">
+                  <thead>
+                    <tr>
+                      <th>Level</th>
+                      <th>Control Lot</th>
+                      <th>Target Mean / 1s</th>
+                      <th>Verification</th>
+                      <th>Effective Window</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {limitVersions.map((lv) => {
+                      const cLot = controlLots.find((c) => c.id === lv.controlLotId);
+                      const isCurrent = !lv.effectiveTo;
+                      return (
+                        <tr key={lv.id}>
+                          <td className="lv-mono" style={{ fontWeight: 700 }}>
+                            L{lv.levelNo}
+                          </td>
+                          <td className="lv-mono" style={{ fontSize: '12px' }}>
+                            {cLot?.lotNumber ?? 'Control Lot'}
+                            {cLot && !cLot.isActive ? ' (Retired)' : ''}
+                          </td>
+                          <td className="lv-mono">
+                            μ={lv.targetMean} · 1s={lv.targetSd}
+                          </td>
+                          <td>
+                            <StatusBadge
+                              status={lv.statsSource}
+                              label={
+                                lv.statsSource === 'LAB_20PT'
+                                  ? `20-pt Lab (n=${lv.baselineN})`
+                                  : `Insert (n=${lv.baselineN})`
+                              }
+                              compact
+                            />
+                          </td>
+                          <td className="lv-mono" style={{ fontSize: '11.5px' }}>
+                            {formatShortDate(lv.effectiveFrom)} →{' '}
+                            {isCurrent ? 'Active' : formatShortDate(lv.effectiveTo)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="lv-stack-sm">
+                <div className="lv-grid-2col" style={{ gap: '10px' }}>
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-lim-level">
+                      Control Level
+                    </label>
+                    <select
+                      id="lv-lim-level"
+                      className="lv-select"
+                      value={limLevelNo}
+                      onChange={(e) => setLimLevelNo(Number(e.target.value) as ControlLevelNo)}
+                    >
+                      <option value={1}>Level 1 (Normal)</option>
+                      <option value={2}>Level 2 (Abnormal)</option>
+                      {assay.controlLevels === 3 && <option value={3}>Level 3 (High)</option>}
+                    </select>
+                  </div>
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-lim-source">
+                      Statistics Basis
+                    </label>
+                    <select
+                      id="lv-lim-source"
+                      className="lv-select"
+                      value={limStatsSource}
+                      onChange={(e) => setLimStatsSource(e.target.value as ControlStatsSource)}
+                    >
+                      <option value="LAB_20PT">In-House Verified (≥20 pts)</option>
+                      <option value="MFR_UNVERIFIED">Package Insert (Unverified)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="lv-grid-3col">
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-lim-mean">
+                      Target Mean ({unit})
+                    </label>
+                    <input
+                      id="lv-lim-mean"
+                      type="number"
+                      step="0.01"
+                      className="lv-input lv-mono"
+                      value={limMean}
+                      onChange={(e) => setLimMean(e.target.value)}
+                    />
+                  </div>
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-lim-sd">
+                      Target 1 SD
+                    </label>
+                    <input
+                      id="lv-lim-sd"
+                      type="number"
+                      step="0.001"
+                      className="lv-input lv-mono"
+                      value={limSd}
+                      onChange={(e) => setLimSd(e.target.value)}
+                    />
+                  </div>
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-lim-n">
+                      Baseline N
+                    </label>
+                    <input
+                      id="lv-lim-n"
+                      type="number"
+                      min={1}
+                      className="lv-input lv-mono"
+                      value={limBaselineN}
+                      onChange={(e) => setLimBaselineN(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-lim-lot">
+                    New Control Material Lot Number (optional rotation)
+                  </label>
+                  <input
+                    id="lv-lim-lot"
+                    className="lv-input lv-mono"
+                    placeholder="Leave blank to keep current lot, or e.g. QC-L1-2027-02"
+                    value={limNewControlLot}
+                    onChange={(e) => setLimNewControlLot(e.target.value)}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  className="lv-btn lv-btn-primary"
+                  disabled={savingLimit}
+                  onClick={handleCreateLimitVersion}
+                >
+                  {savingLimit
+                    ? 'Publishing Limit Version…'
+                    : `Publish Level ${limLevelNo} Target Limits`}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="lv-table-wrap">
+          <table className="lv-table">
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>Evaluated</th>
+                <th>Level 1 (Z-Score)</th>
+                <th>Level 2 (Z-Score)</th>
+                <th>Verdict</th>
+                <th>Triggered Rules</th>
+                <th>Intervention / CAPA</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs
+                .slice()
+                .sort((a, b) => b.runSeq - a.runSeq)
+                .map((r) => {
+                  const findings = [...r.rejections, ...r.warnings];
+                  return (
+                    <tr key={r.id}>
+                      <td className="lv-mono" style={{ fontWeight: 750 }}>
+                        R{r.runSeq}
+                      </td>
+                      <td style={{ fontSize: '12.5px', color: 'var(--lv-text-secondary)', whiteSpace: 'nowrap' }}>
+                        {formatTimestamp(r.runTimestamp)}
+                      </td>
+                      <td className="lv-mono">
+                        <strong>{formatValueWithUnit(r.l1Value, assay.code)}</strong>{' '}
+                        <span style={{ color: 'var(--lv-text-muted)', fontSize: '12px' }}>
+                          ({formatSigned(r.l1Z, 2, 's')})
+                        </span>
+                      </td>
+                      <td className="lv-mono">
+                        <strong>{formatValueWithUnit(r.l2Value, assay.code)}</strong>{' '}
+                        <span style={{ color: 'var(--lv-text-muted)', fontSize: '12px' }}>
+                          ({formatSigned(r.l2Z, 2, 's')})
+                        </span>
+                      </td>
+                      <td>
+                        <StatusBadge status={r.verdict} compact />
+                      </td>
+                      <td>
+                        {findings.length === 0 ? (
+                          <span style={{ color: 'var(--lv-text-muted)' }}>None</span>
+                        ) : (
+                          <div className="lv-actions-row" style={{ gap: '4px' }}>
+                            {findings.map((w, idx) => (
+                              <span
+                                key={`${w.rule}-${idx}`}
+                                className="lv-meta-tag lv-mono"
+                                title={w.message}
+                              >
+                                {formatRuleBadge(w.rule)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        {r.linkedCapaKey && onNavigateToCapa ? (
+                          <button
+                            type="button"
+                            className="lv-btn lv-btn-sm lv-btn-danger"
+                            onClick={() => onNavigateToCapa(r.linkedCapaKey!)}
+                          >
+                            <span>CAPA {r.linkedCapaKey}</span>
+                            <ChevronRightIcon size={12} />
+                          </button>
+                        ) : r.correctiveActionCode ? (
+                          <span className="lv-meta-tag">
+                            {ACTION_CODE_LABELS[r.correctiveActionCode]}
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--lv-text-muted)' }}>—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       <CsvImportModal
         assayCode={assay.code}

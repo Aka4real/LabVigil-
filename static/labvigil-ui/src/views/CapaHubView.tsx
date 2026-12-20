@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react';
 import { getTeamOwnership } from '../api';
+import { ClipboardCheckIcon, UsersIcon } from '../components/Icons';
 import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { StatusBadge } from '../components/StatusBadge';
 import type {
   FullComplianceSnapshot,
   SpaceOwnershipResult,
 } from '../types';
+import {
+  CAPA_SOURCE_LABELS,
+  formatShortDate,
+} from '../utils/formatters';
 import { CapaPanelView } from './CapaPanelView';
 
 interface CapaHubViewProps {
@@ -34,6 +39,15 @@ export function CapaHubView({
 
   const assayCodeById = new Map(snapshot.assays.map((a) => [a.id, a.code]));
 
+  const openCapas = snapshot.capas.filter(
+    (c) => !snapshot.gateByCapaKey[c.jiraIssueKey]?.allowed,
+  );
+  const readyCapas = snapshot.capas.length - openCapas.length;
+  const totalBracketedSpecimens = snapshot.capas.reduce(
+    (acc, c) => acc + (c.aggregateSpecimenCount || 0),
+    0,
+  );
+
   const loadOwnership = async (simulateFallback: boolean) => {
     setLoadingOwnership(true);
     try {
@@ -53,104 +67,104 @@ export function CapaHubView({
     void loadOwnership(forceFallback);
   }, [projectKey, forceFallback]);
 
+  const ownerHeadline = loadingOwnership && !ownership
+    ? 'Resolving…'
+    : ownership?.teams && ownership.teams.length > 0
+      ? ownership.teams.map((t) => t.displayName).join(', ')
+      : ownership?.fallbackOwners && ownership.fallbackOwners.length > 0
+        ? ownership.fallbackOwners.map((o) => o.displayName).join(', ')
+        : ownership?.projectKey ?? 'QA Lead';
+
   return (
     <div className="lv-stack">
-      {/* Teamwork Graph Ownership Card */}
+      {/* 1. Symmetric 4-Column CAPA Governance KPI Strip */}
+      <section className="lv-kpi-grid" aria-label="CAPA investigations summary">
+        <div className="lv-metric-tile">
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Open Release Gates</span>
+            <StatusBadge
+              status={openCapas.length > 0 ? 'OUT_OF_CONTROL' : 'IN_CONTROL'}
+              label={openCapas.length > 0 ? 'Action Needed' : 'All Cleared'}
+              compact
+            />
+          </div>
+          <div className="lv-metric-value lv-mono">{openCapas.length}</div>
+          <div className="lv-metric-note">
+            Jira CAPAs blocked from transitioning to Done
+          </div>
+        </div>
+
+        <div className="lv-metric-tile">
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Gate-Verified CAPAs</span>
+            <span className="lv-meta-tag lv-mono">{snapshot.capas.length} Total</span>
+          </div>
+          <div className="lv-metric-value lv-mono">{readyCapas}</div>
+          <div className="lv-metric-note">
+            Satisfying all 5 deterministic closure checks
+          </div>
+        </div>
+
+        <div className="lv-metric-tile">
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Bracketed Lookback Scope</span>
+            <span className="lv-meta-tag">Zero-PHI</span>
+          </div>
+          <div className="lv-metric-value lv-mono">{totalBracketedSpecimens}</div>
+          <div className="lv-metric-note">
+            Opaque specimens evaluated for patient RCV impact
+          </div>
+        </div>
+
+        <div className="lv-metric-tile">
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Space &amp; Team Owner</span>
+            {ownership && <StatusBadge status={ownership.source} compact />}
+          </div>
+          <div className="lv-metric-value" style={{ fontSize: '16.5px' }}>
+            {ownerHeadline}
+          </div>
+          <div className="lv-metric-note">
+            Project {ownership?.projectKey ?? projectKey ?? 'Auto-detected'}
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Master CAPA Queue & Streamlined Teamwork Graph Governance Bar */}
       <div className="lv-card">
         <div className="lv-card-header">
           <div>
-            <div className="lv-actions-row">
-              <h3 className="lv-card-title">Jira Space &amp; Team Ownership (Teamwork Graph)</h3>
-              {ownership && <StatusBadge status={ownership.source} />}
+            <div className="lv-card-title-group">
+              <ClipboardCheckIcon size={17} />
+              <h3 className="lv-card-title">
+                CAPA Investigations Queue ({snapshot.capas.length})
+              </h3>
             </div>
             <p className="lv-card-subtitle">
-              Queries atlassianTeamsBySpace via Forge Teamwork Graph with automatic Jira REST + JQL fallback
+              Select a linked Jira investigation below to complete root cause analysis, patient RCV lookback, and supervisor release sign-off
             </p>
           </div>
+
           <div className="lv-actions-row">
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', cursor: 'pointer' }}>
+            <label
+              className={`lv-check-card ${forceFallback ? 'is-checked' : ''}`}
+              style={{ padding: '5px 10px', alignItems: 'center' }}
+            >
               <input
                 type="checkbox"
                 checked={forceFallback}
                 onChange={(e) => setForceFallback(e.target.checked)}
               />
-              Simulate Jira REST Fallback
+              <span className="lv-check-title" style={{ fontSize: '12px' }}>
+                Test Jira REST Fallback
+              </span>
             </label>
+
             <RovoLaunchButton
               compact
+              label="Triage Open CAPAs"
               prompt="Summarize all open LabVigil CAPA records, identify responsible project/team owners, and list any release gate prerequisites blocking Done transitions."
             />
-          </div>
-        </div>
-
-        {loadingOwnership && !ownership ? (
-          <div className="lv-alert">Loading project team ownership…</div>
-        ) : ownership ? (
-          <div className="lv-field-grid">
-            <div className="lv-alert">
-              <div className="lv-metric-label">Jira Space Context</div>
-              <div className="lv-mono" style={{ marginTop: '4px', fontWeight: 600 }}>
-                Project: {ownership.projectKey ?? 'Auto-detect'}
-              </div>
-              {ownership.spaceAri && (
-                <div className="lv-mono" style={{ fontSize: '10.5px', color: 'var(--lv-text-muted)', wordBreak: 'break-all', marginTop: '2px' }}>
-                  {ownership.spaceAri}
-                </div>
-              )}
-              {ownership.fallbackReason && (
-                <div style={{ fontSize: '11px', color: 'var(--lv-text-secondary)', marginTop: '4px' }}>
-                  Note: {ownership.fallbackReason}
-                </div>
-              )}
-            </div>
-
-            <div className="lv-alert">
-              <div className="lv-metric-label">Atlassian Teams ({ownership.teams.length})</div>
-              {ownership.teams.length === 0 ? (
-                <div style={{ marginTop: '4px', fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
-                  No linked Teamwork Graph teams; using Jira REST project/assignee ownership.
-                </div>
-              ) : (
-                <ul style={{ margin: '4px 0 0 16px', padding: 0 }}>
-                  {ownership.teams.map((t) => (
-                    <li key={t.id} style={{ fontSize: '12px' }}>
-                      <strong>{t.displayName}</strong>
-                      {t.description ? ` — ${t.description}` : ''}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-
-            <div className="lv-alert">
-              <div className="lv-metric-label">
-                Jira Fallback Owners &amp; Active CAPAs ({ownership.activeCapaIssueKeys.length})
-              </div>
-              <div style={{ marginTop: '4px', fontSize: '12px' }}>
-                {ownership.fallbackOwners.length > 0
-                  ? ownership.fallbackOwners
-                      .map((o) => `${o.displayName} (${o.role})`)
-                      .join(', ')
-                  : 'Synthetic QA Lead'}
-              </div>
-              <div className="lv-mono" style={{ marginTop: '4px', fontSize: '11px', color: 'var(--lv-text-muted)' }}>
-                Active Jira CAPAs: {ownership.activeCapaIssueKeys.join(', ') || 'None'}
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="lv-alert">Teamwork Graph context not yet resolved for this project.</div>
-        )}
-      </div>
-
-      {/* Master CAPA Ledger Table */}
-      <div className="lv-card">
-        <div className="lv-card-header">
-          <div>
-            <h3 className="lv-card-title">CAPA Investigations Ledger ({snapshot.capas.length})</h3>
-            <p className="lv-card-subtitle">
-              1:1 linked Jira CAPAs gated by deterministic 4-point workflow validator
-            </p>
           </div>
         </div>
 
@@ -158,57 +172,113 @@ export function CapaHubView({
           <table className="lv-table">
             <thead>
               <tr>
-                <th>Jira Key</th>
-                <th>Assay</th>
-                <th>Source</th>
-                <th>Gate Status</th>
+                <th>Jira Ticket</th>
+                <th>Assay / Scope</th>
+                <th>Nonconformity Trigger</th>
+                <th>Release Gate Progress</th>
                 <th>Recovery QC</th>
-                <th>Specimens</th>
-                <th>Retain Until</th>
+                <th>Lookback Scope</th>
+                <th>Statutory Retention</th>
               </tr>
             </thead>
             <tbody>
               {snapshot.capas.map((c) => {
                 const gate = snapshot.gateByCapaKey[c.jiraIssueKey];
+                const passedCount = gate
+                  ? gate.checklist.filter((item) => item.passed).length
+                  : 0;
+                const totalChecks = gate ? gate.checklist.length : 5;
                 const isSelected = c.jiraIssueKey === selectedKey;
+
                 return (
                   <tr
                     key={c.id}
+                    className={isSelected ? 'is-selected' : ''}
                     onClick={() => onSelectCapaKey(c.jiraIssueKey)}
-                    style={{
-                      cursor: 'pointer',
-                      backgroundColor: isSelected ? 'var(--lv-accent-soft)' : undefined,
-                    }}
+                    style={{ cursor: 'pointer' }}
                   >
-                    <td className="lv-mono" style={{ fontWeight: 700 }}>
+                    <td className="lv-mono" style={{ fontWeight: 750 }}>
                       {c.jiraIssueKey}
                     </td>
-                    <td className="lv-mono">
-                      {c.assayId ? (assayCodeById.get(c.assayId) ?? c.assayId) : 'LAB_WIDE'}
-                    </td>
-                    <td>
-                      <StatusBadge status={c.sourceType} />
+                    <td className="lv-mono" style={{ fontWeight: 650 }}>
+                      {c.assayId
+                        ? assayCodeById.get(c.assayId) ?? c.assayId
+                        : 'Lab-Wide'}
                     </td>
                     <td>
                       <StatusBadge
-                        status={gate?.allowed ? 'IN_CONTROL' : 'OUT_OF_CONTROL'}
-                        label={gate?.allowed ? 'GATE READY' : 'BLOCKED'}
+                        status={c.sourceType}
+                        label={CAPA_SOURCE_LABELS[c.sourceType] ?? c.sourceType}
+                        compact
                       />
                     </td>
-                    <td className="lv-mono">
-                      {c.repeatQcVerified ? 'Verified' : 'Pending'}
+                    <td>
+                      <div className="lv-actions-row" style={{ gap: '8px' }}>
+                        <StatusBadge
+                          status={gate?.allowed ? 'IN_CONTROL' : 'OUT_OF_CONTROL'}
+                          label={gate?.allowed ? 'Ready for Done' : 'Gate Blocked'}
+                          compact
+                        />
+                        <span className="lv-mono" style={{ fontSize: '11.5px', color: 'var(--lv-text-secondary)' }}>
+                          {passedCount}/{totalChecks}
+                        </span>
+                      </div>
                     </td>
-                    <td className="lv-mono">{c.aggregateSpecimenCount}</td>
-                    <td className="lv-mono">{c.retentionUntil}</td>
+                    <td>
+                      <StatusBadge
+                        status={c.repeatQcVerified ? 'PASS' : 'PENDING_VERIFICATION'}
+                        label={c.repeatQcVerified ? 'Verified' : 'Pending'}
+                        compact
+                      />
+                    </td>
+                    <td className="lv-mono">{c.aggregateSpecimenCount} specimens</td>
+                    <td style={{ fontSize: '12px', color: 'var(--lv-text-secondary)', whiteSpace: 'nowrap' }}>
+                      {formatShortDate(c.retentionUntil)}
+                    </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
+
+        {/* Compact Teamwork Graph Ownership Context Footer */}
+        {ownership && (
+          <div
+            className="lv-well"
+            style={{
+              marginTop: '12px',
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+              fontSize: '12px',
+            }}
+          >
+            <div className="lv-actions-row" style={{ gap: '8px' }}>
+              <UsersIcon size={14} />
+              <strong>Ownership Resolution:</strong>
+              <span>
+                {ownership.teams.length > 0
+                  ? `Atlassian Teams: ${ownership.teams.map((t) => t.displayName).join(', ')}`
+                  : ownership.fallbackOwners.length > 0
+                    ? `Jira Fallback Owners: ${ownership.fallbackOwners
+                        .map((o) => `${o.displayName} (${o.role === 'PROJECT_LEAD' ? 'Project Lead' : 'Assignee'})`)
+                        .join(', ')}`
+                    : 'Assigned to Laboratory QA Lead'}
+              </span>
+            </div>
+            {ownership.fallbackReason && (
+              <span style={{ color: 'var(--lv-text-muted)', fontSize: '11.5px' }}>
+                {ownership.fallbackReason}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Embedded Full CAPA Panel Inspector */}
+      {/* 3. Active CAPA Investigation & Release Gate Workbench */}
       {selectedKey && (
         <CapaPanelView
           issueKey={selectedKey}

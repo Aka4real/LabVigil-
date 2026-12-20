@@ -3,6 +3,7 @@ import type {
   QualityGoalPackId,
   SigmaEvaluationResult,
 } from '../types';
+import { formatGoalPack } from '../utils/formatters';
 import { StatusBadge } from './StatusBadge';
 
 interface SigmaMatrixSvgProps {
@@ -11,26 +12,27 @@ interface SigmaMatrixSvgProps {
   comparisonsByAssay: Record<string, SigmaEvaluationResult[]>;
   switchingPack: boolean;
   onSwitchGoalPack: (assayCode: string, goalPack: QualityGoalPackId) => void;
+  onSelectAssayCode?: (assayCode: string) => void;
 }
-
-const PACK_LABELS: Record<QualityGoalPackId, string> = {
-  CLIA_2025: 'CLIA 2025',
-  CAP_NGSP: 'CAP / NGSP',
-  CUSTOM_EFLM: 'EFLM Biological',
-};
 
 function sigmaBarColor(sigma: number): string {
-  if (sigma >= 6) return '#176B52';
-  if (sigma >= 4) return '#27876A';
-  if (sigma >= 3) return '#C7821A';
-  return '#C04242';
+  if (sigma >= 6) return '#0F6A53';
+  if (sigma >= 4) return '#1B8A68';
+  if (sigma >= 3) return '#D4811C';
+  return '#D6363F';
 }
 
-function qgiLabel(diagnosis: SigmaEvaluationResult['qgiDiagnosis']): string {
-  if (diagnosis === 'IMPRECISION') return 'Imprecision (QGI < 0.80)';
-  if (diagnosis === 'IMPRECISION_AND_INACCURACY') return 'Both (QGI 0.80–1.20)';
-  if (diagnosis === 'INACCURACY_BIAS') return 'Inaccuracy / Bias (QGI > 1.20)';
-  return 'Not Applicable (>= 4σ)';
+function qgiSummary(diagnosis: SigmaEvaluationResult['qgiDiagnosis']): string {
+  if (diagnosis === 'IMPRECISION') {
+    return 'Imprecision-driven (QGI < 0.80) — inspect pipetting, fluidics, mixing, and maintenance';
+  }
+  if (diagnosis === 'IMPRECISION_AND_INACCURACY') {
+    return 'Mixed imprecision & bias (QGI 0.80–1.20) — review calibration and analyzer precision';
+  }
+  if (diagnosis === 'INACCURACY_BIAS') {
+    return 'Bias-driven (QGI > 1.20) — check reagent lot drift, calibrator assignment, and stability';
+  }
+  return 'High capability (≥ 4.0σ) — QGI troubleshooting not required';
 }
 
 export function SigmaMatrixSvg({
@@ -39,37 +41,37 @@ export function SigmaMatrixSvg({
   comparisonsByAssay,
   switchingPack,
   onSwitchGoalPack,
+  onSelectAssayCode,
 }: SigmaMatrixSvgProps) {
   const activeComparisons = comparisonsByAssay[selectedAssay.code] ?? [];
   const activeEval =
-    activeComparisons.find((c) => c.goalPack === selectedAssay.goalPack) ?? activeComparisons[0] ?? null;
+    activeComparisons.find((c) => c.goalPack === selectedAssay.goalPack) ??
+    activeComparisons[0] ??
+    null;
 
-  const width = 520;
-  const rowH = 26;
-  const padL = 94;
-  const padR = 54;
-  const padT = 22;
-  const padB = 22;
-  const plotW = width - padL - padR;
-  const height = padT + allAssays.length * rowH + padB;
   const maxSigma = 8;
-
-  const xForSigma = (sigma: number) =>
-    padL + (Math.max(0, Math.min(maxSigma, sigma)) / maxSigma) * plotW;
+  const pctForSigma = (sigma: number) =>
+    Math.max(3, Math.min(100, (Math.max(0, sigma) / maxSigma) * 100));
 
   return (
     <div className="lv-card">
-      <div className="lv-card-header">
+      <div className="lv-card-header" style={{ marginBottom: '12px' }}>
         <div>
-          <h3 className="lv-card-title">Six-Sigma &amp; Quality Goal Index (QGI)</h3>
+          <h3 className="lv-card-title">Six-Sigma &amp; Quality Goal Index</h3>
           <p className="lv-card-subtitle">
-            Switch quality goal pack dynamically for {selectedAssay.code} to evaluate Westgard Sigma rules
+            Compare analytical capability across regulatory tolerances for{' '}
+            <strong className="lv-mono">{selectedAssay.code}</strong>
           </p>
         </div>
       </div>
 
-      {/* Pack Switcher */}
-      <div className="lv-actions-row" style={{ marginBottom: '10px' }}>
+      {/* Segmented Goal Pack Switcher */}
+      <div
+        className="lv-subtabs"
+        role="group"
+        aria-label="Quality Goal Pack selector"
+        style={{ width: '100%', marginBottom: '12px', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}
+      >
         {(['CLIA_2025', 'CAP_NGSP', 'CUSTOM_EFLM'] as const).map((pack) => {
           const isCurrent = selectedAssay.goalPack === pack;
           const preview = activeComparisons.find((c) => c.goalPack === pack);
@@ -78,12 +80,13 @@ export function SigmaMatrixSvg({
               key={pack}
               type="button"
               disabled={switchingPack}
-              className={`lv-btn lv-btn-sm ${isCurrent ? 'lv-btn-primary' : ''}`}
+              className={`lv-subtab ${isCurrent ? 'is-active' : ''}`}
+              style={{ justifyContent: 'center', flexDirection: 'column', gap: '1px', padding: '6px 6px' }}
               onClick={() => onSwitchGoalPack(selectedAssay.code, pack)}
             >
-              <span>{PACK_LABELS[pack]}</span>
+              <span style={{ fontSize: '11.5px' }}>{formatGoalPack(pack)}</span>
               {preview && (
-                <span className="lv-mono" style={{ opacity: 0.9 }}>
+                <span className="lv-mono" style={{ fontSize: '11px', opacity: 0.88 }}>
                   {preview.sigma.toFixed(2)}σ
                 </span>
               )}
@@ -92,132 +95,118 @@ export function SigmaMatrixSvg({
         })}
       </div>
 
-      {/* Selected assay detailed Sigma + QGI summary */}
+      {/* Selected Assay Sigma & QGI Diagnostic Summary */}
       {activeEval && (
-        <div className="lv-alert" style={{ marginBottom: '12px' }}>
-          <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
-            <div>
-              <span className="lv-mono" style={{ fontWeight: 700, fontSize: '14px' }}>
-                σ = {activeEval.sigma.toFixed(2)}
-              </span>{' '}
+        <div className="lv-well" style={{ marginBottom: '14px' }}>
+          <div className="lv-actions-row" style={{ justifyContent: 'space-between', marginBottom: '6px' }}>
+            <div className="lv-actions-row" style={{ gap: '8px' }}>
+              <span className="lv-mono" style={{ fontWeight: 750, fontSize: '16px' }}>
+                {activeEval.sigma.toFixed(2)}σ
+              </span>
               <span className="lv-mono" style={{ fontSize: '11.5px', color: 'var(--lv-text-secondary)' }}>
-                (TEa {activeEval.teaPct.toFixed(2)}% • |Bias| {activeEval.biasPct.toFixed(2)}% • CV {activeEval.cvPct.toFixed(2)}%)
+                TEa {activeEval.teaPct.toFixed(2)}% · |Bias| {activeEval.biasPct.toFixed(2)}% · CV {activeEval.cvPct.toFixed(2)}%
               </span>
             </div>
-            <StatusBadge status={activeEval.grade} />
+            <StatusBadge status={activeEval.grade} compact />
           </div>
-          <div style={{ marginTop: '6px', fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
-            <strong>QGI:</strong>{' '}
-            <span className="lv-mono">
-              {activeEval.qgi !== null ? activeEval.qgi.toFixed(2) : 'N/A'}
-            </span>{' '}
-            — {qgiLabel(activeEval.qgiDiagnosis)}
-            {activeEval.qgiGuidance ? ` • ${activeEval.qgiGuidance}` : ''}
+
+          <div style={{ fontSize: '12px', color: 'var(--lv-text-secondary)', lineHeight: 1.45 }}>
+            <strong>QGI {activeEval.qgi !== null ? activeEval.qgi.toFixed(2) : 'N/A'}:</strong>{' '}
+            {qgiSummary(activeEval.qgiDiagnosis)}
           </div>
-          <div className="lv-mono" style={{ marginTop: '4px', fontSize: '11px', color: 'var(--lv-text-muted)' }}>
-            2-Level Rules: {activeEval.recommendedRules2Level.join(', ')} • {activeEval.citation}
+
+          <div
+            className="lv-mono"
+            style={{ marginTop: '5px', fontSize: '11px', color: 'var(--lv-text-muted)' }}
+          >
+            Recommended Rules: {activeEval.recommendedRules2Level.map((r) => r.replace('_', '-')).join(', ')}
           </div>
         </div>
       )}
 
-      {/* Multi-Assay Inline SVG Sigma Matrix */}
-      <div className="lv-svg-wrap">
-        <svg
-          viewBox={`0 0 ${width} ${height}`}
-          width="100%"
-          height="auto"
-          role="img"
-          aria-label="Six-Sigma matrix across assays"
-        >
-          {/* Tier thresholds at 3, 4, 5, 6 */}
-          {[3, 4, 5, 6].map((tier) => {
-            const x = xForSigma(tier);
-            return (
-              <g key={tier}>
-                <line
-                  x1={x}
-                  y1={padT - 4}
-                  x2={x}
-                  y2={height - padB}
-                  stroke={tier === 3 ? '#EDC7C3' : '#DFE7E3'}
-                  strokeWidth="1"
-                  strokeDasharray="3 3"
-                />
-                <text
-                  x={x}
-                  y={14}
-                  textAnchor="middle"
-                  fontSize="9.5"
-                  fontFamily="ui-monospace, monospace"
-                  fill="#687A72"
-                >
-                  {tier}σ
-                </text>
-              </g>
-            );
-          })}
+      {/* Zero-Clipping Multi-Assay Sigma Capability Matrix */}
+      <div>
+        <div className="lv-sigma-scale-head" aria-hidden="true">
+          <span>Assay</span>
+          <div className="lv-sigma-ticks">
+            {[3, 4, 5, 6].map((tier) => (
+              <span
+                key={tier}
+                className="lv-sigma-tick"
+                style={{ left: `${(tier / maxSigma) * 100}%` }}
+              >
+                {tier}σ
+              </span>
+            ))}
+          </div>
+          <span style={{ textAlign: 'right' }}>Sigma (QGI)</span>
+        </div>
 
-          {allAssays.map((assay, idx) => {
-            const y = padT + idx * rowH;
-            const sigmaVal = assay.sigmaScore ?? 0;
-            const barW = Math.max(4, xForSigma(sigmaVal) - padL);
-            const isSelected = assay.code === selectedAssay.code;
-            const evalRec = (comparisonsByAssay[assay.code] ?? []).find(
-              (c) => c.goalPack === assay.goalPack,
+        <div className="lv-sigma-list" role="list" aria-label="Laboratory Six-Sigma comparison">
+          {allAssays.map((item) => {
+            const sigmaVal = item.sigmaScore ?? 0;
+            const isSelected = item.code === selectedAssay.code;
+            const evalRec = (comparisonsByAssay[item.code] ?? []).find(
+              (c) => c.goalPack === item.goalPack,
             );
             return (
-              <g key={assay.id}>
-                {isSelected && (
-                  <rect
-                    x={2}
-                    y={y + 1}
-                    width={width - 4}
-                    height={rowH - 2}
-                    rx="5"
-                    fill="#EAF4EF"
+              <button
+                key={item.id}
+                type="button"
+                className={`lv-sigma-row ${isSelected ? 'is-selected' : ''}`}
+                onClick={() => onSelectAssayCode?.(item.code)}
+                title={`${item.code} (${item.name}): ${sigmaVal.toFixed(2)}σ`}
+              >
+                <span
+                  className="lv-mono"
+                  style={{
+                    fontSize: '12px',
+                    fontWeight: isSelected ? 750 : 600,
+                    color: 'var(--lv-text-primary)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {item.code}
+                </span>
+
+                <div className="lv-sigma-bar-track">
+                  {[3, 4, 5, 6].map((tier) => (
+                    <span
+                      key={tier}
+                      className="lv-sigma-bar-marker"
+                      style={{ left: `${(tier / maxSigma) * 100}%` }}
+                    />
+                  ))}
+                  <div
+                    className="lv-sigma-bar-fill"
+                    style={{
+                      width: `${pctForSigma(sigmaVal)}%`,
+                      backgroundColor: sigmaBarColor(sigmaVal),
+                    }}
                   />
-                )}
-                <text
-                  x={padL - 8}
-                  y={y + rowH / 2 + 3.5}
-                  textAnchor="end"
-                  fontSize="10.5"
-                  fontFamily="ui-monospace, monospace"
-                  fontWeight={isSelected ? 700 : 500}
-                  fill="#172923"
+                </div>
+
+                <span
+                  className="lv-mono"
+                  style={{
+                    fontSize: '11.5px',
+                    fontWeight: 680,
+                    textAlign: 'right',
+                    color: sigmaVal < 3 ? 'var(--lv-danger)' : sigmaVal < 4 ? 'var(--lv-warn)' : 'var(--lv-text-primary)',
+                    whiteSpace: 'nowrap',
+                  }}
                 >
-                  {assay.code}
-                </text>
-                <rect
-                  x={padL}
-                  y={y + 6}
-                  width={plotW}
-                  height={12}
-                  rx="4"
-                  fill="#F0F4F2"
-                />
-                <rect
-                  x={padL}
-                  y={y + 6}
-                  width={barW}
-                  height={12}
-                  rx="4"
-                  fill={sigmaBarColor(sigmaVal)}
-                />
-                <text
-                  x={padL + plotW + 6}
-                  y={y + rowH / 2 + 3.5}
-                  fontSize="10.5"
-                  fontFamily="ui-monospace, monospace"
-                  fontWeight={600}
-                  fill="#172923"
-                >
-                  {sigmaVal.toFixed(2)}σ{evalRec?.qgi !== null && evalRec?.qgi !== undefined ? ` (${evalRec.qgi.toFixed(1)})` : ''}
-                </text>
-              </g>
+                  {sigmaVal.toFixed(2)}σ
+                  {evalRec?.qgi !== null && evalRec?.qgi !== undefined
+                    ? ` (${evalRec.qgi.toFixed(1)})`
+                    : ''}
+                </span>
+              </button>
             );
           })}
-        </svg>
+        </div>
       </div>
     </div>
   );

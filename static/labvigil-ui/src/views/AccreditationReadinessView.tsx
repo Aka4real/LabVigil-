@@ -1,10 +1,19 @@
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   recordEnvReading,
   recordPtEvent,
   recordStaffCompetency,
   ResolverInvokeError,
 } from '../api';
+import {
+  AlertTriangleIcon,
+  CheckCircleIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ShieldCheckIcon,
+  ThermometerIcon,
+  UsersIcon,
+} from '../components/Icons';
 import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { StatusBadge } from '../components/StatusBadge';
 import type {
@@ -14,26 +23,39 @@ import type {
   StaffRoleType,
   StorageUnitType,
 } from '../types';
+import {
+  COMPETENCY_CYCLE_LABELS,
+  formatShortDate,
+  formatTimestamp,
+  getAssayFriendlyName,
+  STAFF_ROLE_LABELS,
+  STORAGE_TYPE_LABELS,
+} from '../utils/formatters';
+
+export type ReadinessSectionKey = 'PT' | 'POCT' | 'COLD' | 'COMP';
 
 interface AccreditationReadinessViewProps {
   snapshot: FullComplianceSnapshot;
+  activeSection: ReadinessSectionKey;
+  onSelectSection: (section: ReadinessSectionKey) => void;
   onSnapshotChanged: () => Promise<void>;
   onNavigateToCapa?: (issueKey: string) => void;
 }
 
-type ReadinessSubView = 'PT_POCT' | 'COLD_COMP';
 type RulebookTab = 'NEWLY_REGULATED' | 'REMOVED' | 'TIGHTENED';
 
 export function AccreditationReadinessView({
   snapshot,
+  activeSection,
+  onSelectSection,
   onSnapshotChanged,
   onNavigateToCapa,
 }: AccreditationReadinessViewProps) {
-  const [subView, setSubView] = useState<ReadinessSubView>('PT_POCT');
   const [showRulebook, setShowRulebook] = useState(false);
   const [rulebookTab, setRulebookTab] = useState<RulebookTab>('NEWLY_REGULATED');
 
   const todayIso = new Date().toISOString().slice(0, 10);
+  const compEditorRef = useRef<HTMLDivElement | null>(null);
 
   // PT Event Form state
   const [ptAssayCode, setPtAssayCode] = useState('HBA1C');
@@ -43,7 +65,7 @@ export function AccreditationReadinessView({
   const [ptScore, setPtScore] = useState('100');
   const [ptSigned, setPtSigned] = useState(true);
 
-  // Env Sensor Form state
+  // Cold-Chain Sensor Form state
   const [envUnitId, setEnvUnitId] = useState('FRIDGE-CHEM-02');
   const [envUnitName, setEnvUnitName] = useState('Chemistry Reagent Fridge #2');
   const [envUnitType, setEnvUnitType] = useState<StorageUnitType>('FRIDGE_2_8');
@@ -78,7 +100,49 @@ export function AccreditationReadinessView({
   const [lastCreatedCapaKey, setLastCreatedCapaKey] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const assayCodeById = new Map(snapshot.assays.map((a) => [a.id, a.code]));
+  const assayCodeById = useMemo(
+    () => new Map(snapshot.assays.map((a) => [a.id, a.code])),
+    [snapshot.assays],
+  );
+
+  // Derived readiness KPIs
+  const ptEscalations = useMemo(
+    () => snapshot.ptStreaks.filter((s) => s.requiresCapa || s.unsuccessfulPtEscalation),
+    [snapshot.ptStreaks],
+  );
+  const satisfactoryStreaks = snapshot.ptStreaks.length - ptEscalations.length;
+  const excursionLogs = useMemo(
+    () => snapshot.envLogs.filter((e) => e.excursionFlag),
+    [snapshot.envLogs],
+  );
+  const evalByStaffCode = useMemo(
+    () => new Map(snapshot.staffEvaluations.map((e) => [e.staffCode, e])),
+    [snapshot.staffEvaluations],
+  );
+  const competencyHolds = snapshot.staffCompetencies.filter(
+    (c) => (evalByStaffCode.get(c.staffCode)?.authStatus ?? c.authStatus) === 'OVERDUE_HOLD',
+  );
+  const dueSoonComps = snapshot.staffCompetencies.filter(
+    (c) => (evalByStaffCode.get(c.staffCode)?.authStatus ?? c.authStatus) === 'DUE_SOON',
+  );
+  const authorizedComps = snapshot.staffCompetencies.filter(
+    (c) => (evalByStaffCode.get(c.staffCode)?.authStatus ?? c.authStatus) === 'AUTHORIZED',
+  );
+
+  const envPreviewOutOfRange = (() => {
+    const minL = Number(envMinLimit);
+    const maxL = Number(envMaxLimit);
+    const rMin = Number(envRecMin);
+    const rMax = Number(envRecMax);
+    const rCurr = Number(envRecCurr);
+    if (![minL, maxL, rMin, rMax, rCurr].every(Number.isFinite)) {
+      return false;
+    }
+    return rMin < minL || rMax > maxL || rCurr < minL || rCurr > maxL;
+  })();
+
+  const trainingDateInvalid =
+    Boolean(staffInitTrain && staffFirstTest) && staffInitTrain > staffFirstTest;
 
   const loadCompetencyDraft = (comp: StaffCompetencyRecord) => {
     setEditingStaffCode(comp.staffCode);
@@ -98,6 +162,9 @@ export function AccreditationReadinessView({
     setVirtualObs(comp.virtualObsUsed);
     setAssessorQualified(comp.assessorQualified);
     setCompCompletedDate(comp.completedDate ?? todayIso);
+    setTimeout(() => {
+      compEditorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 50);
   };
 
   const handleRecordPt = async () => {
@@ -161,8 +228,8 @@ export function AccreditationReadinessView({
       }
       setMsg(
         res.log.excursionFlag
-          ? `EXCURSION LOGGED on ${res.log.storageUnitId} (${res.log.recordedMinC}°C–${res.log.recordedMaxC}°C). Quarantined ${res.quarantinedCount} stored reagent lot(s).${res.createdCapa ? ` Auto-created linked Jira CAPA ${res.createdCapa.jiraIssueKey}.` : ''}`
-          : `Normal sensor log recorded for ${res.log.storageUnitId} (${res.log.recordedCurrC}°C within ${res.log.minLimitC}–${res.log.maxLimitC}°C).`,
+          ? `Temperature excursion logged on ${res.log.storageUnitId} (${res.log.recordedMinC}°C–${res.log.recordedMaxC}°C). Quarantined ${res.quarantinedCount} stored reagent lot(s).${res.createdCapa ? ` Auto-created linked Jira CAPA ${res.createdCapa.jiraIssueKey}.` : ''}`
+          : `Normal reading recorded for ${res.log.storageUnitId} (${res.log.recordedCurrC}°C within ${res.log.minLimitC}–${res.log.maxLimitC}°C).`,
       );
     } catch (error) {
       if (error instanceof ResolverInvokeError) {
@@ -202,7 +269,7 @@ export function AccreditationReadinessView({
       });
       await onSnapshotChanged();
       setMsg(
-        `Competency updated for ${res.record.staffCode}: ${res.evaluation.authStatus} (${res.evaluation.completedElementCount}/${res.evaluation.requiredElementCount} elements). Next due: ${res.record.dueDate}.${res.evaluation.blockingReasons.length > 0 ? ` Blocking: ${res.evaluation.blockingReasons.join('; ')}` : ''}`,
+        `Competency updated for ${res.record.staffCode}: ${res.evaluation.authStatus} (${res.evaluation.completedElementCount}/${res.evaluation.requiredElementCount} elements). Next due: ${formatShortDate(res.record.dueDate)}.${res.evaluation.blockingReasons.length > 0 ? ` Blocking: ${res.evaluation.blockingReasons.join('; ')}` : ''}`,
       );
     } catch (error) {
       if (error instanceof ResolverInvokeError) {
@@ -215,27 +282,216 @@ export function AccreditationReadinessView({
     }
   };
 
+  const poctPctOfLimit = Math.min(
+    100,
+    Math.max(0, (snapshot.poctComparability.maxObservedDiffPct / 10) * 100),
+  );
+
+  const competencyElements: Array<{
+    id: string;
+    title: string;
+    sub: string;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+    hidden?: boolean;
+  }> = [
+    {
+      id: 'lv-comp-el1',
+      title: '1. Direct Observation',
+      sub: 'Routine patient sample handling, preparation & testing',
+      checked: el1,
+      onChange: setEl1,
+    },
+    {
+      id: 'lv-comp-el2',
+      title: '2. Result Reporting & Recording',
+      sub: 'Monitoring accurate documentation and critical-value calls',
+      checked: el2,
+      onChange: setEl2,
+    },
+    {
+      id: 'lv-comp-el3',
+      title: '3. Records Review',
+      sub: 'Intermediate QC results, PT logs & maintenance records',
+      checked: el3,
+      onChange: setEl3,
+    },
+    {
+      id: 'lv-comp-el4',
+      title: '4. Instrument Maintenance',
+      sub: 'Direct observation of calibration, maintenance & function checks',
+      checked: el4,
+      onChange: setEl4,
+      hidden: staffRole === 'PPM_PROVIDER',
+    },
+    {
+      id: 'lv-comp-el5',
+      title: '5. Blind Sample or PT Testing',
+      sub: 'Previously analyzed specimens, blind controls or external PT',
+      checked: el5,
+      onChange: setEl5,
+    },
+    {
+      id: 'lv-comp-el6',
+      title: '6. Problem Solving',
+      sub: 'Troubleshooting failed controls, flags and workflow errors',
+      checked: el6,
+      onChange: setEl6,
+    },
+  ];
+
   return (
     <div className="lv-stack">
-      <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
-        <div className="lv-subtabs" role="tablist" aria-label="Accreditation Readiness sections">
+      {/* Balanced 4-Tile Readiness KPI Strip */}
+      <section className="lv-kpi-grid" aria-label="Laboratory accreditation readiness summary">
+        <div className="lv-metric-tile">
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Proficiency Testing</span>
+            <StatusBadge
+              status={ptEscalations.length > 0 ? 'OUT_OF_CONTROL' : 'PASS'}
+              label={
+                ptEscalations.length > 0
+                  ? `${ptEscalations.length} Escalation`
+                  : 'Satisfactory'
+              }
+              compact
+            />
+          </div>
+          <div className="lv-metric-value lv-mono">
+            {satisfactoryStreaks}/{snapshot.ptStreaks.length} Passing
+          </div>
+          <div className="lv-metric-note">
+            CLIA Subpart I rolling 3-event rule ({snapshot.clia2025Summary.newlyRegulatedCount} newly regulated)
+          </div>
+        </div>
+
+        <div className="lv-metric-tile">
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Ward POCT Comparability</span>
+            <StatusBadge
+              status={snapshot.poctComparability.comparable ? 'COMPARABLE' : 'REJECT'}
+              label={snapshot.poctComparability.comparable ? 'Within ±10%' : 'Exceeds Limit'}
+              compact
+            />
+          </div>
+          <div className="lv-metric-value lv-mono">
+            ±{snapshot.poctComparability.maxObservedDiffPct.toFixed(1)}%
+          </div>
+          <div className="lv-metric-note">
+            {snapshot.poctComparability.deviceId} vs Central Lab {snapshot.poctComparability.assayCode} (n={snapshot.poctComparability.sampleCount})
+          </div>
+        </div>
+
+        <div className="lv-metric-tile">
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Cold-Chain Storage</span>
+            <StatusBadge
+              status={excursionLogs.length > 0 ? 'EXCURSION' : 'IN_CONTROL'}
+              label={
+                excursionLogs.length > 0
+                  ? `${excursionLogs.length} Excursion`
+                  : 'All In Range'
+              }
+              compact
+            />
+          </div>
+          <div className="lv-metric-value lv-mono">{excursionLogs.length}</div>
+          <div className="lv-metric-note">
+            Excursions automatically quarantine stored reagent lots
+          </div>
+        </div>
+
+        <div className="lv-metric-tile">
+          <div className="lv-metric-top">
+            <span className="lv-metric-label">Staff Competency</span>
+            <StatusBadge
+              status={
+                competencyHolds.length > 0
+                  ? 'OVERDUE_HOLD'
+                  : dueSoonComps.length > 0
+                    ? 'DUE_SOON'
+                    : 'AUTHORIZED'
+              }
+              compact
+            />
+          </div>
+          <div className="lv-metric-value lv-mono">
+            {authorizedComps.length}/{snapshot.staffCompetencies.length} Active
+          </div>
+          <div className="lv-metric-note">
+            {competencyHolds.length > 0
+              ? `${competencyHolds.length} overdue hold${competencyHolds.length === 1 ? '' : 's'} blocking testing`
+              : '6-element CLIA & QSO-25-10-CLIA checks'}
+          </div>
+        </div>
+      </section>
+
+      {/* 4-Section Readiness Sub-Navigation & AI Review */}
+      <div
+        className="lv-actions-row"
+        style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}
+      >
+        <div
+          className="lv-subtabs"
+          role="tablist"
+          aria-label="Laboratory readiness sections"
+          style={{ maxWidth: '100%', overflowX: 'auto' }}
+        >
           <button
             type="button"
+            id="lv-readiness-tab-pt"
             role="tab"
-            aria-selected={subView === 'PT_POCT'}
-            className={`lv-subtab ${subView === 'PT_POCT' ? 'is-active' : ''}`}
-            onClick={() => setSubView('PT_POCT')}
+            aria-selected={activeSection === 'PT'}
+            className={`lv-subtab ${activeSection === 'PT' ? 'is-active' : ''}`}
+            onClick={() => onSelectSection('PT')}
           >
-            CLIA 2025 PT &amp; ISO 15189 Annex A POCT
+            <ShieldCheckIcon size={14} />
+            <span>Proficiency Testing</span>
+            {ptEscalations.length > 0 && (
+              <span className="lv-tab-count is-danger">{ptEscalations.length}</span>
+            )}
           </button>
+
           <button
             type="button"
+            id="lv-readiness-tab-poct"
             role="tab"
-            aria-selected={subView === 'COLD_COMP'}
-            className={`lv-subtab ${subView === 'COLD_COMP' ? 'is-active' : ''}`}
-            onClick={() => setSubView('COLD_COMP')}
+            aria-selected={activeSection === 'POCT'}
+            className={`lv-subtab ${activeSection === 'POCT' ? 'is-active' : ''}`}
+            onClick={() => onSelectSection('POCT')}
           >
-            Cold-Chain Excursions &amp; 6-Element Competency
+            <CheckCircleIcon size={14} />
+            <span>Ward POCT (Annex A)</span>
+          </button>
+
+          <button
+            type="button"
+            id="lv-readiness-tab-cold"
+            role="tab"
+            aria-selected={activeSection === 'COLD'}
+            className={`lv-subtab ${activeSection === 'COLD' ? 'is-active' : ''}`}
+            onClick={() => onSelectSection('COLD')}
+          >
+            <ThermometerIcon size={14} />
+            <span>Cold-Chain Storage</span>
+            {excursionLogs.length > 0 && (
+              <span className="lv-tab-count is-warn">{excursionLogs.length}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            id="lv-readiness-tab-comp"
+            role="tab"
+            aria-selected={activeSection === 'COMP'}
+            className={`lv-subtab ${activeSection === 'COMP' ? 'is-active' : ''}`}
+            onClick={() => onSelectSection('COMP')}
+          >
+            <UsersIcon size={14} />
+            <span>Staff Competency</span>
+            {competencyHolds.length > 0 && (
+              <span className="lv-tab-count is-warn">{competencyHolds.length}</span>
+            )}
           </button>
         </div>
 
@@ -245,10 +501,22 @@ export function AccreditationReadinessView({
         />
       </div>
 
-      {err && <div className="lv-alert lv-alert-danger">{err}</div>}
+      {err && (
+        <div className="lv-alert lv-alert-danger">
+          <div className="lv-alert-title">
+            <AlertTriangleIcon size={15} />
+            <span>Could not save readiness record</span>
+          </div>
+          <div>{err}</div>
+        </div>
+      )}
+
       {msg && (
         <div className="lv-alert lv-alert-ok">
-          <div className="lv-actions-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+          <div
+            className="lv-actions-row"
+            style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}
+          >
             <span>{msg}</span>
             {lastCreatedCapaKey && onNavigateToCapa && (
               <button
@@ -256,234 +524,128 @@ export function AccreditationReadinessView({
                 className="lv-btn lv-btn-sm lv-btn-danger"
                 onClick={() => onNavigateToCapa(lastCreatedCapaKey)}
               >
-                Open Linked Jira CAPA ({lastCreatedCapaKey})
+                <span>Open Linked CAPA ({lastCreatedCapaKey})</span>
+                <ChevronRightIcon size={13} />
               </button>
             )}
           </div>
         </div>
       )}
 
-      {subView === 'PT_POCT' ? (
-        <div className="lv-stack">
-          {/* CMS-3355-F Rulebook Metrics */}
-          <div className="lv-grid-metrics">
-            <div className="lv-metric-tile">
-              <div className="lv-metric-label">CMS-3355-F Newly Regulated</div>
-              <div className="lv-metric-value lv-mono">{snapshot.clia2025Summary.newlyRegulatedCount}</div>
-              <div className="lv-metric-note">Subpart I analytes (incl. HbA1c ±8%, hs-CRP)</div>
-            </div>
-            <div className="lv-metric-tile">
-              <div className="lv-metric-label">Removed Subpart I Analytes</div>
-              <div className="lv-metric-value lv-mono">{snapshot.clia2025Summary.removedCount}</div>
-              <div className="lv-metric-note">Auto-flagged for 6-mo alt assessment</div>
-            </div>
-            <div className="lv-metric-tile">
-              <div className="lv-metric-label">Immunohematology Ab Screen</div>
-              <div className="lv-metric-value lv-mono">100%</div>
-              <div className="lv-metric-note">Tightened from 80% + 10-yr retention</div>
-            </div>
-            <div className="lv-metric-tile">
-              <div className="lv-metric-label">Ward POCT Comparability</div>
-              <div className="lv-metric-value" style={{ fontSize: '14px', marginTop: '6px' }}>
-                <StatusBadge
-                  status={snapshot.poctComparability.comparable ? 'COMPARABLE' : 'REJECT'}
-                  label={snapshot.poctComparability.comparable ? 'ANNEX A.3 PASS' : 'EXCEEDS DIFF'}
-                />
-              </div>
-              <div className="lv-metric-note">
-                {snapshot.poctComparability.deviceId} max Δ {snapshot.poctComparability.maxObservedDiffPct}%
-              </div>
-            </div>
-          </div>
-
-          <div className="lv-card">
-            <div className="lv-card-header">
-              <div>
-                <h3 className="lv-card-title">CMS-3355-F Regulatory Catalog &amp; Tightened Acceptance Limits</h3>
-                <p className="lv-card-subtitle">
-                  {snapshot.clia2025Summary.newlyRegulatedCount} newly regulated analytes • {snapshot.clia2025Summary.removedCount} removed analytes (auto 6-month alternative checks) • {snapshot.clia2025Summary.tightenedLimits.length} tightened Subpart I limits
-                </p>
-              </div>
-              <button
-                type="button"
-                className="lv-btn lv-btn-sm"
-                onClick={() => setShowRulebook((v) => !v)}
-              >
-                {showRulebook ? 'Hide Rulebook Catalog' : 'Explore CMS-3355-F Catalog'}
-              </button>
-            </div>
-
-            {showRulebook && (
-              <div className="lv-stack" style={{ gap: '10px' }}>
-                <div className="lv-subtabs" role="tablist" aria-label="CMS-3355-F Rulebook Category">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={rulebookTab === 'NEWLY_REGULATED'}
-                    className={`lv-subtab ${rulebookTab === 'NEWLY_REGULATED' ? 'is-active' : ''}`}
-                    onClick={() => setRulebookTab('NEWLY_REGULATED')}
-                  >
-                    Newly Regulated ({snapshot.clia2025Summary.newlyRegulatedAnalytes.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={rulebookTab === 'REMOVED'}
-                    className={`lv-subtab ${rulebookTab === 'REMOVED' ? 'is-active' : ''}`}
-                    onClick={() => setRulebookTab('REMOVED')}
-                  >
-                    Removed / 6-Mo Alt Check ({snapshot.clia2025Summary.removedAnalytes.length})
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={rulebookTab === 'TIGHTENED'}
-                    className={`lv-subtab ${rulebookTab === 'TIGHTENED' ? 'is-active' : ''}`}
-                    onClick={() => setRulebookTab('TIGHTENED')}
-                  >
-                    Tightened Quantitative Limits ({snapshot.clia2025Summary.tightenedLimits.length})
-                  </button>
+      {/* ===================== SECTION: PROFICIENCY TESTING ===================== */}
+      {activeSection === 'PT' && (
+        <div className="lv-workbench">
+          <div className="lv-stack">
+            <div className="lv-card">
+              <div className="lv-card-header">
+                <div className="lv-card-title-group">
+                  <span className="lv-section-eyebrow">External Quality Assessment</span>
+                  <h2 className="lv-card-title">Rolling 3-Event CLIA PT Performance</h2>
+                  <p className="lv-card-subtitle">
+                    Two consecutive or two of three unsatisfactory events automatically trigger a Subpart H CAPA investigation.
+                  </p>
                 </div>
-
-                {rulebookTab === 'TIGHTENED' ? (
-                  <div className="lv-table-wrap">
-                    <table className="lv-table">
-                      <thead>
-                        <tr>
-                          <th>Code</th>
-                          <th>Analyte</th>
-                          <th>Legacy Limit</th>
-                          <th>CMS-3355-F Limit</th>
-                          <th>Shift / Citation</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {snapshot.clia2025Summary.tightenedLimits.map((t) => (
-                          <tr key={t.code}>
-                            <td className="lv-mono" style={{ fontWeight: 700 }}>{t.code}</td>
-                            <td>{t.name}</td>
-                            <td className="lv-mono">{t.legacyLimit}</td>
-                            <td className="lv-mono" style={{ fontWeight: 600 }}>{t.clia2025Limit}</td>
-                            <td style={{ fontSize: '11px' }}>{t.regulatoryShift} ({t.citation})</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="lv-table-wrap">
-                    <table className="lv-table">
-                      <thead>
-                        <tr>
-                          <th>Code</th>
-                          <th>Analyte Name</th>
-                          <th>Section</th>
-                          <th>Acceptance / Mandate</th>
-                          <th>Citation</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(rulebookTab === 'NEWLY_REGULATED'
-                          ? snapshot.clia2025Summary.newlyRegulatedAnalytes
-                          : snapshot.clia2025Summary.removedAnalytes
-                        ).map((entry) => (
-                          <tr key={entry.code}>
-                            <td className="lv-mono" style={{ fontWeight: 700 }}>{entry.code}</td>
-                            <td>{entry.name}</td>
-                            <td className="lv-mono" style={{ fontSize: '11px' }}>{entry.section}</td>
-                            <td style={{ fontSize: '11.5px' }}>{entry.acceptanceCriteria}</td>
-                            <td className="lv-mono" style={{ fontSize: '11px' }}>{entry.citation}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
               </div>
-            )}
-          </div>
 
-          {/* Rolling PT Streaks & History */}
-          <div className="lv-grid-2col">
-            <div className="lv-stack">
-              <div className="lv-card">
-                <div className="lv-card-header">
-                  <div>
-                    <h3 className="lv-card-title">Rolling 3-Event CLIA PT Performance</h3>
-                    <p className="lv-card-subtitle">
-                      2 consecutive or 2 of 3 unsatisfactory events triggers mandatory Subpart H CAPA escalation
-                    </p>
-                  </div>
-                </div>
-                <div className="lv-table-wrap" style={{ marginBottom: '12px' }}>
-                  <table className="lv-table">
-                    <thead>
-                      <tr>
-                        <th>Analyte</th>
-                        <th>Events</th>
-                        <th>Unsat (Last 3)</th>
-                        <th>Status</th>
-                        <th>Citation</th>
+              <div className="lv-table-wrap">
+                <table className="lv-table">
+                  <thead>
+                    <tr>
+                      <th>Assay</th>
+                      <th>Events</th>
+                      <th>Unsatisfactory (Last 3)</th>
+                      <th>Status</th>
+                      <th>Summary</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {snapshot.ptStreaks.map((st) => (
+                      <tr key={st.analyteCode}>
+                        <td>
+                          <div style={{ fontWeight: 650 }}>
+                            {getAssayFriendlyName(st.analyteCode)}
+                          </div>
+                          <div className="lv-mono lv-hint">{st.analyteCode}</div>
+                        </td>
+                        <td className="lv-mono">{st.eventsEvaluated}</td>
+                        <td className="lv-mono">{st.unsatisfactoryInLast3} / 3</td>
+                        <td>
+                          <StatusBadge
+                            status={
+                              st.unsuccessfulPtEscalation
+                                ? 'REJECT'
+                                : st.requiresCapa
+                                  ? 'WARNING'
+                                  : 'PASS'
+                            }
+                            label={
+                              st.unsuccessfulPtEscalation
+                                ? 'Unsuccessful PT'
+                                : st.requiresCapa
+                                  ? 'CAPA Review'
+                                  : 'Satisfactory'
+                            }
+                          />
+                        </td>
+                        <td style={{ fontSize: '12.5px', color: 'var(--lv-text-secondary)' }}>
+                          {st.summary}
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {snapshot.ptStreaks.map((st) => (
-                        <tr key={st.analyteCode}>
-                          <td className="lv-mono" style={{ fontWeight: 700 }}>
-                            {st.analyteCode}
-                          </td>
-                          <td className="lv-mono">{st.eventsEvaluated}</td>
-                          <td className="lv-mono">{st.unsatisfactoryInLast3} / 3</td>
-                          <td>
-                            <StatusBadge
-                              status={st.unsuccessfulPtEscalation ? 'REJECT' : st.requiresCapa ? 'WARNING' : 'PASS'}
-                              label={
-                                st.unsuccessfulPtEscalation
-                                  ? 'UNSUCCESSFUL PT'
-                                  : st.requiresCapa
-                                    ? 'CAPA REVIEW'
-                                    : 'SATISFACTORY'
-                              }
-                            />
-                          </td>
-                          <td style={{ fontSize: '11px', color: 'var(--lv-text-secondary)' }}>
-                            {st.summary}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
 
-                <div className="lv-table-wrap">
-                  <table className="lv-table">
-                    <thead>
-                      <tr>
-                        <th>Date</th>
-                        <th>Analyte</th>
-                        <th>Event</th>
-                        <th>Score / Req</th>
-                        <th>Status</th>
-                        <th>CAPA / Retain</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {snapshot.ptEvents.map((ev) => (
+            <div className="lv-card">
+              <div className="lv-card-header">
+                <div className="lv-card-title-group">
+                  <h3 className="lv-card-title">Graded PT Survey Events</h3>
+                  <p className="lv-card-subtitle">
+                    Chronological external survey submissions with statutory retention dates and linked investigations.
+                  </p>
+                </div>
+                <span className="lv-meta-tag lv-mono">{snapshot.ptEvents.length} Events</span>
+              </div>
+
+              <div className="lv-table-wrap">
+                <table className="lv-table">
+                  <thead>
+                    <tr>
+                      <th>Date</th>
+                      <th>Assay</th>
+                      <th>Survey Event</th>
+                      <th>Score</th>
+                      <th>Outcome</th>
+                      <th>CAPA / Retention</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {snapshot.ptEvents.map((ev) => {
+                      const code = assayCodeById.get(ev.assayId) ?? ev.assayId;
+                      return (
                         <tr key={ev.id}>
-                          <td className="lv-mono">{ev.eventDate}</td>
-                          <td className="lv-mono" style={{ fontWeight: 600 }}>
-                            {assayCodeById.get(ev.assayId) ?? ev.assayId}
+                          <td className="lv-mono" style={{ whiteSpace: 'nowrap' }}>
+                            {formatShortDate(ev.eventDate)}
                           </td>
-                          <td className="lv-mono" style={{ fontSize: '11px' }}>
-                            {ev.providerName} {ev.eventCode}
+                          <td>
+                            <div style={{ fontWeight: 640 }}>
+                              {getAssayFriendlyName(code)}
+                            </div>
+                            <div className="lv-mono lv-hint">{code}</div>
+                          </td>
+                          <td>
+                            <div style={{ fontWeight: 560 }}>{ev.providerName}</div>
+                            <div className="lv-mono lv-hint">{ev.eventCode}</div>
                           </td>
                           <td className="lv-mono">
-                            {ev.scorePct}% / {ev.passThresholdPct}%
+                            <strong>{ev.scorePct}%</strong>{' '}
+                            <span className="lv-hint">(min {ev.passThresholdPct}%)</span>
                           </td>
                           <td>
                             <StatusBadge status={ev.gradingStatus} />
                           </td>
-                          <td className="lv-mono" style={{ fontSize: '11px' }}>
+                          <td>
                             {ev.linkedCapaKey ? (
                               onNavigateToCapa ? (
                                 <button
@@ -491,82 +653,195 @@ export function AccreditationReadinessView({
                                   className="lv-btn lv-btn-sm lv-btn-danger"
                                   onClick={() => onNavigateToCapa(ev.linkedCapaKey!)}
                                 >
-                                  {ev.linkedCapaKey}
+                                  <span>{ev.linkedCapaKey}</span>
+                                  <ChevronRightIcon size={12} />
                                 </button>
                               ) : (
-                                ev.linkedCapaKey
+                                <span className="lv-mono">{ev.linkedCapaKey}</span>
                               )
                             ) : (
-                              ev.retentionUntil
+                              <span className="lv-hint">
+                                Retain until {formatShortDate(ev.retentionUntil)}
+                              </span>
                             )}
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* ISO 15189:2022 Normative Annex A POCT Card */}
-              <div className="lv-card">
-                <div className="lv-card-header">
-                  <div>
-                    <h3 className="lv-card-title">
-                      ISO 15189:2022 Normative Annex A — Ward POCT Governance ({snapshot.poctComparability.deviceId})
-                    </h3>
-                    <p className="lv-card-subtitle">
-                      {snapshot.poctComparability.citation}
-                    </p>
-                  </div>
-                  <StatusBadge status={snapshot.poctComparability.comparable ? 'COMPARABLE' : 'REJECT'} />
-                </div>
-                <div className="lv-stack" style={{ gap: '8px' }}>
-                  {snapshot.poctAnnexAClauses.map((cl) => (
-                    <div key={cl.clause} className="lv-alert">
-                      <strong className="lv-mono">Annex {cl.clause}: {cl.title}</strong>
-                      <div style={{ marginTop: '2px', fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
-                        {cl.mandate}
-                      </div>
-                    </div>
-                  ))}
-                  <div
-                    className={`lv-alert ${snapshot.poctComparability.comparable ? 'lv-alert-ok' : 'lv-alert-danger'} lv-mono`}
-                  >
-                    {snapshot.poctComparability.deviceId} vs Central Lab {snapshot.poctComparability.assayCode} Comparability (n={snapshot.poctComparability.sampleCount}): Mean Δ = {snapshot.poctComparability.meanAbsDiffPct}% • Max Δ = {snapshot.poctComparability.maxObservedDiffPct}% (Limit ±10.0%)
-                  </div>
-                </div>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             </div>
 
-            {/* Log PT Event Form */}
+            {/* Collapsible CMS-3355-F Rulebook Reference */}
+            <div className="lv-card">
+              <div className="lv-card-header" style={{ marginBottom: showRulebook ? '14px' : 0 }}>
+                <div className="lv-card-title-group">
+                  <span className="lv-section-eyebrow">Regulatory Reference</span>
+                  <h3 className="lv-card-title">
+                    CMS-3355-F Rulebook &amp; Tightened Acceptance Limits
+                  </h3>
+                  <p className="lv-card-subtitle">
+                    {snapshot.clia2025Summary.newlyRegulatedCount} newly regulated analytes ·{' '}
+                    {snapshot.clia2025Summary.removedCount} removed analytes (6-month alt checks) ·{' '}
+                    {snapshot.clia2025Summary.tightenedLimits.length} tightened quantitative limits
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  id="lv-toggle-cms3355-catalog"
+                  className="lv-btn lv-btn-sm"
+                  aria-expanded={showRulebook}
+                  onClick={() => setShowRulebook((v) => !v)}
+                >
+                  <span>{showRulebook ? 'Hide Catalog' : 'Explore Catalog'}</span>
+                  {showRulebook ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
+                </button>
+              </div>
+
+              {showRulebook && (
+                <div className="lv-stack-sm">
+                  <div
+                    className="lv-subtabs"
+                    role="tablist"
+                    aria-label="CMS-3355-F rulebook category"
+                    style={{ maxWidth: '100%', overflowX: 'auto' }}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rulebookTab === 'NEWLY_REGULATED'}
+                      className={`lv-subtab ${rulebookTab === 'NEWLY_REGULATED' ? 'is-active' : ''}`}
+                      onClick={() => setRulebookTab('NEWLY_REGULATED')}
+                    >
+                      Newly Regulated ({snapshot.clia2025Summary.newlyRegulatedAnalytes.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rulebookTab === 'REMOVED'}
+                      className={`lv-subtab ${rulebookTab === 'REMOVED' ? 'is-active' : ''}`}
+                      onClick={() => setRulebookTab('REMOVED')}
+                    >
+                      Removed / 6-Mo Alt Check ({snapshot.clia2025Summary.removedAnalytes.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={rulebookTab === 'TIGHTENED'}
+                      className={`lv-subtab ${rulebookTab === 'TIGHTENED' ? 'is-active' : ''}`}
+                      onClick={() => setRulebookTab('TIGHTENED')}
+                    >
+                      Tightened Limits ({snapshot.clia2025Summary.tightenedLimits.length})
+                    </button>
+                  </div>
+
+                  {rulebookTab === 'TIGHTENED' ? (
+                    <div className="lv-table-wrap">
+                      <table className="lv-table">
+                        <thead>
+                          <tr>
+                            <th>Code</th>
+                            <th>Analyte</th>
+                            <th>Legacy Limit</th>
+                            <th>CMS-3355-F Limit</th>
+                            <th>Regulatory Shift</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {snapshot.clia2025Summary.tightenedLimits.map((t) => (
+                            <tr key={t.code}>
+                              <td className="lv-mono" style={{ fontWeight: 700 }}>
+                                {t.code}
+                              </td>
+                              <td>{t.name}</td>
+                              <td className="lv-mono">{t.legacyLimit}</td>
+                              <td className="lv-mono" style={{ fontWeight: 650 }}>
+                                {t.clia2025Limit}
+                              </td>
+                              <td style={{ fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
+                                {t.regulatoryShift}{' '}
+                                <span className="lv-mono lv-hint">({t.citation})</span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="lv-table-wrap">
+                      <table className="lv-table">
+                        <thead>
+                          <tr>
+                            <th>Code</th>
+                            <th>Analyte Name</th>
+                            <th>Section</th>
+                            <th>Acceptance / Mandate</th>
+                            <th>Citation</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(rulebookTab === 'NEWLY_REGULATED'
+                            ? snapshot.clia2025Summary.newlyRegulatedAnalytes
+                            : snapshot.clia2025Summary.removedAnalytes
+                          ).map((entry) => (
+                            <tr key={entry.code}>
+                              <td className="lv-mono" style={{ fontWeight: 700 }}>
+                                {entry.code}
+                              </td>
+                              <td>{entry.name}</td>
+                              <td className="lv-mono" style={{ fontSize: '11.5px' }}>
+                                {entry.section}
+                              </td>
+                              <td style={{ fontSize: '12.5px' }}>{entry.acceptanceCriteria}</td>
+                              <td className="lv-mono" style={{ fontSize: '11.5px' }}>
+                                {entry.citation}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <aside className="lv-workbench-rail lv-mobile-order-first">
             <div className="lv-card">
               <div className="lv-card-header">
-                <div>
+                <div className="lv-card-title-group">
+                  <span className="lv-section-eyebrow">Log Survey Result</span>
                   <h3 className="lv-card-title">Record Proficiency Testing Event</h3>
                   <p className="lv-card-subtitle">
-                    Supports CMS-3355-F analytes, 100% Blood Bank grading, and biannual alternative checks
+                    Grades CMS-3355-F analytes, 100% Blood Bank thresholds, and biannual alternative checks.
                   </p>
                 </div>
               </div>
 
-              <div className="lv-stack" style={{ gap: '10px' }}>
+              <div className="lv-stack-sm">
                 <div className="lv-field">
                   <label className="lv-label" htmlFor="lv-pt-assay">
-                    Analyte Code
+                    Analyte
                   </label>
                   <select
                     id="lv-pt-assay"
-                    className="lv-select lv-mono"
+                    className="lv-select"
                     value={ptAssayCode}
                     onChange={(e) => setPtAssayCode(e.target.value)}
                   >
                     {snapshot.assays.map((a) => (
                       <option key={a.id} value={a.code}>
-                        {a.code} ({a.name})
+                        {getAssayFriendlyName(a.code, a.name)} ({a.code})
                       </option>
                     ))}
-                    <option value="UNEXPECTED_ANTIBODY">UNEXPECTED_ANTIBODY (100% Req)</option>
-                    <option value="LDH_ISOENZYMES">LDH_ISOENZYMES (CMS-3355-F Removed)</option>
+                    <option value="UNEXPECTED_ANTIBODY">
+                      Unexpected Antibody Screen (100% Req)
+                    </option>
+                    <option value="LDH_ISOENZYMES">
+                      LDH Isoenzymes (CMS-3355-F Removed)
+                    </option>
                   </select>
                 </div>
 
@@ -624,18 +899,27 @@ export function AccreditationReadinessView({
                   </div>
                 </div>
 
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
+                <label className={`lv-check-card ${ptSigned ? 'is-checked' : ''}`}>
                   <input
+                    id="lv-pt-signed"
                     type="checkbox"
                     checked={ptSigned}
                     onChange={(e) => setPtSigned(e.target.checked)}
                   />
-                  Director/Operator PT Attestation Signed (42 CFR 493.801)
+                  <div>
+                    <div className="lv-check-title">
+                      Director &amp; Operator Attestation Signed
+                    </div>
+                    <div className="lv-check-sub">
+                      42 CFR 493.801 — confirms independent PT testing without referral
+                    </div>
+                  </div>
                 </label>
 
                 <button
                   type="button"
-                  className="lv-btn lv-btn-primary"
+                  id="lv-pt-submit-btn"
+                  className="lv-btn lv-btn-primary lv-btn-block"
                   disabled={busy}
                   onClick={handleRecordPt}
                 >
@@ -643,92 +927,251 @@ export function AccreditationReadinessView({
                 </button>
               </div>
             </div>
-          </div>
+          </aside>
         </div>
-      ) : (
-        <div className="lv-stack">
-          {/* Cold-Chain Excursion Section */}
-          <div className="lv-grid-2col">
-            <div className="lv-card">
-              <div className="lv-card-header">
-                <div>
-                  <h3 className="lv-card-title">Cold-Chain Temperature Excursion Monitor</h3>
-                  <p className="lv-card-subtitle">
-                    Excursions automatically quarantine affected storage reagent lots across Forge SQL
-                  </p>
+      )}
+
+      {/* ===================== SECTION: WARD POCT ===================== */}
+      {activeSection === 'POCT' && (
+        <div className="lv-grid-2col">
+          <div className="lv-card">
+            <div className="lv-card-header">
+              <div className="lv-card-title-group">
+                <span className="lv-section-eyebrow">Split-Sample Verification</span>
+                <h2 className="lv-card-title">
+                  Central Lab vs Ward Device Comparability
+                </h2>
+                <p className="lv-card-subtitle">
+                  {snapshot.poctComparability.deviceId} compared against central lab{' '}
+                  {getAssayFriendlyName(snapshot.poctComparability.assayCode)} (tolerance ±10.0%).
+                </p>
+              </div>
+              <StatusBadge
+                status={snapshot.poctComparability.comparable ? 'COMPARABLE' : 'REJECT'}
+                label={
+                  snapshot.poctComparability.comparable ? 'Comparable' : 'Exceeds Tolerance'
+                }
+              />
+            </div>
+
+            <div className="lv-stack-sm">
+              <div className="lv-grid-3col">
+                <div className="lv-well">
+                  <div className="lv-metric-label">Paired Samples</div>
+                  <div className="lv-metric-value lv-mono" style={{ marginTop: '4px' }}>
+                    {snapshot.poctComparability.sampleCount}
+                  </div>
+                  <div className="lv-hint">Zero-PHI split runs</div>
+                </div>
+                <div className="lv-well">
+                  <div className="lv-metric-label">Mean Abs. Diff</div>
+                  <div className="lv-metric-value lv-mono" style={{ marginTop: '4px' }}>
+                    {snapshot.poctComparability.meanAbsDiffPct.toFixed(2)}%
+                  </div>
+                  <div className="lv-hint">Average bias vs lab</div>
+                </div>
+                <div className="lv-well">
+                  <div className="lv-metric-label">Max Observed Diff</div>
+                  <div className="lv-metric-value lv-mono" style={{ marginTop: '4px' }}>
+                    {snapshot.poctComparability.maxObservedDiffPct.toFixed(2)}%
+                  </div>
+                  <div className="lv-hint">Allowable limit ±10.0%</div>
                 </div>
               </div>
 
-              <div className="lv-table-wrap">
-                <table className="lv-table">
-                  <thead>
-                    <tr>
-                      <th>Unit ID</th>
-                      <th>Unit Name</th>
-                      <th>Range Limit</th>
-                      <th>Recorded Min / Max</th>
-                      <th>Duration</th>
-                      <th>Status</th>
-                      <th>Linked CAPA</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {snapshot.envLogs.map((log) => (
-                      <tr key={log.id}>
-                        <td className="lv-mono" style={{ fontWeight: 700 }}>
-                          {log.storageUnitId}
-                        </td>
-                        <td>{log.unitName}</td>
-                        <td className="lv-mono">
-                          {log.minLimitC.toFixed(1)}–{log.maxLimitC.toFixed(1)}°C
-                        </td>
-                        <td className="lv-mono">
-                          {log.recordedMinC.toFixed(1)} / {log.recordedMaxC.toFixed(1)}°C (curr {log.recordedCurrC.toFixed(1)}°C)
-                        </td>
-                        <td className="lv-mono">{log.durationMinutes} min</td>
-                        <td>
-                          <StatusBadge
-                            status={log.excursionFlag ? 'EXCURSION' : 'PASS'}
-                            label={log.excursionFlag ? 'EXCURSION' : 'IN RANGE'}
-                          />
-                        </td>
-                        <td className="lv-mono" style={{ fontSize: '11px' }}>
-                          {log.linkedCapaKey ? (
-                            onNavigateToCapa ? (
-                              <button
-                                type="button"
-                                className="lv-btn lv-btn-sm lv-btn-danger"
-                                onClick={() => onNavigateToCapa(log.linkedCapaKey!)}
-                              >
-                                {log.linkedCapaKey}
-                              </button>
-                            ) : (
-                              log.linkedCapaKey
-                            )
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="lv-well">
+                <div
+                  className="lv-actions-row"
+                  style={{ justifyContent: 'space-between', marginBottom: '6px' }}
+                >
+                  <span style={{ fontSize: '12.5px', fontWeight: 640 }}>
+                    Observed Deviation vs ±10.0% Limit
+                  </span>
+                  <span className="lv-mono" style={{ fontSize: '12px', fontWeight: 700 }}>
+                    {snapshot.poctComparability.maxObservedDiffPct.toFixed(2)}% / 10.00%
+                  </span>
+                </div>
+                <div className="lv-progress-track">
+                  <div
+                    className={`lv-progress-fill ${
+                      !snapshot.poctComparability.comparable
+                        ? 'is-danger'
+                        : poctPctOfLimit > 75
+                          ? 'is-warn'
+                          : 'is-ok'
+                    }`}
+                    style={{ width: `${poctPctOfLimit}%` }}
+                  />
+                </div>
+              </div>
+
+              <div
+                className={`lv-alert ${
+                  snapshot.poctComparability.comparable ? 'lv-alert-ok' : 'lv-alert-danger'
+                }`}
+              >
+                <div className="lv-alert-title">
+                  {snapshot.poctComparability.comparable ? (
+                    <CheckCircleIcon size={15} />
+                  ) : (
+                    <AlertTriangleIcon size={15} />
+                  )}
+                  <span>
+                    {snapshot.poctComparability.comparable
+                      ? 'Ward device meets ISO 15189 comparability criteria'
+                      : 'Ward device exceeds allowable difference — hold clinical use'}
+                  </span>
+                </div>
+                <div style={{ fontSize: '12.5px' }}>{snapshot.poctComparability.citation}</div>
+              </div>
+            </div>
+          </div>
+
+          <div className="lv-card">
+            <div className="lv-card-header">
+              <div className="lv-card-title-group">
+                <span className="lv-section-eyebrow">Normative Standard</span>
+                <h2 className="lv-card-title">ISO 15189:2022 Annex A Governance</h2>
+                <p className="lv-card-subtitle">
+                  Core bedside testing obligations enforced across ward devices and nursing staff.
+                </p>
               </div>
             </div>
 
+            <div className="lv-stack-sm">
+              {snapshot.poctAnnexAClauses.map((cl) => (
+                <div key={cl.clause} className="lv-checklist-item is-pass">
+                  <div>
+                    <div
+                      className="lv-actions-row"
+                      style={{ gap: '8px', marginBottom: '4px', flexWrap: 'wrap' }}
+                    >
+                      <span className="lv-meta-tag lv-mono">Annex {cl.clause}</span>
+                      <strong style={{ fontSize: '13.5px' }}>{cl.title}</strong>
+                    </div>
+                    <div style={{ fontSize: '12.5px', color: 'var(--lv-text-secondary)' }}>
+                      {cl.mandate}
+                    </div>
+                  </div>
+                  <StatusBadge status="PASS" label="Tracked" compact />
+                </div>
+              ))}
+
+              <button
+                type="button"
+                className="lv-btn lv-btn-soft lv-btn-block"
+                onClick={() => onSelectSection('COMP')}
+              >
+                <UsersIcon size={15} />
+                <span>Review POCT Operator Authorizations</span>
+                <ChevronRightIcon size={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================== SECTION: COLD-CHAIN STORAGE ===================== */}
+      {activeSection === 'COLD' && (
+        <div className="lv-workbench">
+          <div className="lv-card">
+            <div className="lv-card-header">
+              <div className="lv-card-title-group">
+                <span className="lv-section-eyebrow">Environmental Monitoring</span>
+                <h2 className="lv-card-title">Storage Unit Temperature Monitor</h2>
+                <p className="lv-card-subtitle">
+                  Out-of-range readings automatically quarantine reagent lots stored in that unit and open a linked investigation.
+                </p>
+              </div>
+              <span className="lv-meta-tag lv-mono">{snapshot.envLogs.length} Readings</span>
+            </div>
+
+            <div className="lv-table-wrap">
+              <table className="lv-table">
+                <thead>
+                  <tr>
+                    <th>Storage Unit</th>
+                    <th>Limit</th>
+                    <th>Observed</th>
+                    <th>Duration</th>
+                    <th>Status</th>
+                    <th>CAPA</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {snapshot.envLogs.map((log) => (
+                    <tr key={log.id}>
+                      <td>
+                        <div style={{ fontWeight: 650 }}>{log.unitName}</div>
+                        <div className="lv-hint">
+                          <span className="lv-mono">{log.storageUnitId}</span> ·{' '}
+                          {STORAGE_TYPE_LABELS[log.unitType] ?? log.unitType}
+                        </div>
+                        <div className="lv-hint">
+                          Logged {formatTimestamp(log.loggedAt, false)}
+                        </div>
+                      </td>
+                      <td className="lv-mono" style={{ whiteSpace: 'nowrap' }}>
+                        {log.minLimitC.toFixed(1)}–{log.maxLimitC.toFixed(1)}°C
+                      </td>
+                      <td className="lv-mono" style={{ whiteSpace: 'nowrap' }}>
+                        <div>
+                          {log.recordedMinC.toFixed(1)}–{log.recordedMaxC.toFixed(1)}°C
+                        </div>
+                        <div className="lv-hint">Curr {log.recordedCurrC.toFixed(1)}°C</div>
+                      </td>
+                      <td className="lv-mono" style={{ whiteSpace: 'nowrap' }}>
+                        {log.durationMinutes} min
+                      </td>
+                      <td>
+                        <StatusBadge
+                          status={log.excursionFlag ? 'EXCURSION' : 'IN_CONTROL'}
+                          label={log.excursionFlag ? 'Excursion' : 'In Range'}
+                        />
+                      </td>
+                      <td>
+                        {log.linkedCapaKey ? (
+                          onNavigateToCapa ? (
+                            <button
+                              type="button"
+                              className="lv-btn lv-btn-sm lv-btn-danger"
+                              onClick={() => onNavigateToCapa(log.linkedCapaKey!)}
+                            >
+                              <span>{log.linkedCapaKey}</span>
+                              <ChevronRightIcon size={12} />
+                            </button>
+                          ) : (
+                            <span className="lv-mono">{log.linkedCapaKey}</span>
+                          )
+                        ) : (
+                          <span className="lv-hint">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <aside className="lv-workbench-rail lv-mobile-order-first">
             <div className="lv-card">
               <div className="lv-card-header">
-                <div>
-                  <h3 className="lv-card-title">Log Sensor Reading / Simulate Excursion</h3>
+                <div className="lv-card-title-group">
+                  <span className="lv-section-eyebrow">Manual Sensor Entry</span>
+                  <h3 className="lv-card-title">Log Sensor Reading</h3>
                   <p className="lv-card-subtitle">
-                    Exceeding max/min limit flags excursion &amp; quarantines stored lots
+                    Enter observed readings or simulate a cold-chain excursion to test automatic lot quarantine.
                   </p>
                 </div>
               </div>
-              <div className="lv-stack" style={{ gap: '8px' }}>
+
+              <div className="lv-stack-sm">
                 <div className="lv-field-grid">
                   <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-env-id">Storage Unit ID</label>
+                    <label className="lv-label" htmlFor="lv-env-id">
+                      Storage Unit ID
+                    </label>
                     <input
                       id="lv-env-id"
                       className="lv-input lv-mono"
@@ -737,22 +1180,28 @@ export function AccreditationReadinessView({
                     />
                   </div>
                   <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-env-type">Unit Type</label>
+                    <label className="lv-label" htmlFor="lv-env-type">
+                      Unit Type
+                    </label>
                     <select
                       id="lv-env-type"
                       className="lv-select"
                       value={envUnitType}
                       onChange={(e) => setEnvUnitType(e.target.value as StorageUnitType)}
                     >
-                      <option value="FRIDGE_2_8">FRIDGE_2_8</option>
-                      <option value="FREEZER_M20">FREEZER_M20</option>
-                      <option value="FREEZER_M70">FREEZER_M70</option>
-                      <option value="AMBIENT">AMBIENT</option>
+                      {(Object.keys(STORAGE_TYPE_LABELS) as StorageUnitType[]).map((type) => (
+                        <option key={type} value={type}>
+                          {STORAGE_TYPE_LABELS[type]}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
+
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-env-name">Unit Name</label>
+                  <label className="lv-label" htmlFor="lv-env-name">
+                    Unit Name
+                  </label>
                   <input
                     id="lv-env-name"
                     className="lv-input"
@@ -760,112 +1209,236 @@ export function AccreditationReadinessView({
                     onChange={(e) => setEnvUnitName(e.target.value)}
                   />
                 </div>
+
                 <div className="lv-field-grid">
                   <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-env-minl">Min Limit (°C)</label>
-                    <input id="lv-env-minl" type="number" step="0.1" className="lv-input lv-mono" value={envMinLimit} onChange={(e) => setEnvMinLimit(e.target.value)} />
+                    <label className="lv-label" htmlFor="lv-env-minl">
+                      Min Limit (°C)
+                    </label>
+                    <input
+                      id="lv-env-minl"
+                      type="number"
+                      step="0.1"
+                      className="lv-input lv-mono"
+                      value={envMinLimit}
+                      onChange={(e) => setEnvMinLimit(e.target.value)}
+                    />
                   </div>
                   <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-env-maxl">Max Limit (°C)</label>
-                    <input id="lv-env-maxl" type="number" step="0.1" className="lv-input lv-mono" value={envMaxLimit} onChange={(e) => setEnvMaxLimit(e.target.value)} />
-                  </div>
-                  <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-env-rmin">Obs Min (°C)</label>
-                    <input id="lv-env-rmin" type="number" step="0.1" className="lv-input lv-mono" value={envRecMin} onChange={(e) => setEnvRecMin(e.target.value)} />
-                  </div>
-                  <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-env-rmax">Obs Max (°C)</label>
-                    <input id="lv-env-rmax" type="number" step="0.1" className="lv-input lv-mono" value={envRecMax} onChange={(e) => setEnvRecMax(e.target.value)} />
-                  </div>
-                  <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-env-curr">Current (°C)</label>
-                    <input id="lv-env-curr" type="number" step="0.1" className="lv-input lv-mono" value={envRecCurr} onChange={(e) => setEnvRecCurr(e.target.value)} />
-                  </div>
-                  <div className="lv-field">
-                    <label className="lv-label" htmlFor="lv-env-dur">Minutes Out</label>
-                    <input id="lv-env-dur" type="number" min={0} className="lv-input lv-mono" value={envDuration} onChange={(e) => setEnvDuration(e.target.value)} />
+                    <label className="lv-label" htmlFor="lv-env-maxl">
+                      Max Limit (°C)
+                    </label>
+                    <input
+                      id="lv-env-maxl"
+                      type="number"
+                      step="0.1"
+                      className="lv-input lv-mono"
+                      value={envMaxLimit}
+                      onChange={(e) => setEnvMaxLimit(e.target.value)}
+                    />
                   </div>
                 </div>
-                <button type="button" className="lv-btn lv-btn-primary" disabled={busy} onClick={handleRecordEnv}>
-                  {busy ? 'Logging Sensor…' : 'Record Cold-Chain Sensor Reading'}
+
+                <div className="lv-field-grid">
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-env-rmin">
+                      Obs Min (°C)
+                    </label>
+                    <input
+                      id="lv-env-rmin"
+                      type="number"
+                      step="0.1"
+                      className="lv-input lv-mono"
+                      value={envRecMin}
+                      onChange={(e) => setEnvRecMin(e.target.value)}
+                    />
+                  </div>
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-env-rmax">
+                      Obs Max (°C)
+                    </label>
+                    <input
+                      id="lv-env-rmax"
+                      type="number"
+                      step="0.1"
+                      className="lv-input lv-mono"
+                      value={envRecMax}
+                      onChange={(e) => setEnvRecMax(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="lv-field-grid">
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-env-curr">
+                      Current (°C)
+                    </label>
+                    <input
+                      id="lv-env-curr"
+                      type="number"
+                      step="0.1"
+                      className="lv-input lv-mono"
+                      value={envRecCurr}
+                      onChange={(e) => setEnvRecCurr(e.target.value)}
+                    />
+                  </div>
+                  <div className="lv-field">
+                    <label className="lv-label" htmlFor="lv-env-dur">
+                      Minutes Out
+                    </label>
+                    <input
+                      id="lv-env-dur"
+                      type="number"
+                      min={0}
+                      className="lv-input lv-mono"
+                      value={envDuration}
+                      onChange={(e) => setEnvDuration(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {envPreviewOutOfRange && (
+                  <div className="lv-alert lv-alert-warn">
+                    <div className="lv-alert-title">
+                      <AlertTriangleIcon size={15} />
+                      <span>Out-of-range reading detected</span>
+                    </div>
+                    <div style={{ fontSize: '12px' }}>
+                      Submitting will flag a temperature excursion, quarantine reagent lots stored in{' '}
+                      <span className="lv-mono">{envUnitId}</span>, and open a linked CAPA.
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  id="lv-env-submit-btn"
+                  className="lv-btn lv-btn-primary lv-btn-block"
+                  disabled={busy}
+                  onClick={handleRecordEnv}
+                >
+                  {busy ? 'Logging Reading…' : 'Record Sensor Reading'}
                 </button>
               </div>
             </div>
-          </div>
+          </aside>
+        </div>
+      )}
 
-          {/* 6-Element CLIA Competency & QSO-25-10-CLIA Matrix */}
+      {/* ===================== SECTION: STAFF COMPETENCY ===================== */}
+      {activeSection === 'COMP' && (
+        <div className="lv-stack">
           <div className="lv-card">
             <div className="lv-card-header">
-              <div>
-                <h3 className="lv-card-title">
-                  6-Element CLIA Competency &amp; QSO-25-10-CLIA Authorization Matrix
-                </h3>
+              <div className="lv-card-title-group">
+                <span className="lv-section-eyebrow">Authorization Matrix</span>
+                <h2 className="lv-card-title">
+                  6-Element CLIA Competency &amp; QSO-25-10-CLIA Staff Matrix
+                </h2>
                 <p className="lv-card-subtitle">
-                  Year-1 6-mo &amp; 12-mo cadences from first testing date, initial training validation, 5-element PPM rule, RN BSN glucometer eligibility, &amp; virtual direct observation
+                  Validates training-before-testing dates, Year-1 6- and 12-month cadences, 5-element PPM rules, RN BSN POCT eligibility, and virtual observation.
                 </p>
               </div>
+              <span className="lv-meta-tag lv-mono">
+                {snapshot.staffCompetencies.length} Staff
+              </span>
             </div>
 
             <div className="lv-table-wrap">
               <table className="lv-table">
                 <thead>
                   <tr>
-                    <th>Staff / Code</th>
+                    <th>Staff Member</th>
                     <th>Role &amp; Platform</th>
-                    <th>Cadence / Due</th>
+                    <th>Evaluation Cadence</th>
                     <th>Elements</th>
-                    <th>QSO-25-10-CLIA &amp; Checks</th>
+                    <th>Policy Flags &amp; Holds</th>
                     <th>Authorization</th>
                     <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
                   {snapshot.staffCompetencies.map((comp) => {
-                    const ev = snapshot.staffEvaluations.find((e) => e.staffCode === comp.staffCode);
+                    const ev = evalByStaffCode.get(comp.staffCode);
+                    const completed = ev?.completedElementCount ?? 0;
+                    const required = ev?.requiredElementCount ?? 6;
+                    const pct = required > 0 ? Math.min(100, (completed / required) * 100) : 0;
+                    const authStatus = ev?.authStatus ?? comp.authStatus;
                     const flags: string[] = [];
                     if (comp.virtualObsUsed) flags.push('Virtual Obs (QSO-25-10)');
                     if (comp.roleType === 'POCT_RN_BSN') flags.push('BSN POCT Eligible');
-                    if (comp.roleType === 'PPM_PROVIDER') flags.push('PPM 5-Element Rule');
+                    if (comp.roleType === 'PPM_PROVIDER') flags.push('5-Element PPM Rule');
                     if (comp.isPoct) flags.push('ISO Annex A.4');
+
                     return (
-                      <tr key={comp.id}>
+                      <tr
+                        key={comp.id}
+                        className={comp.staffCode === editingStaffCode ? 'is-selected' : ''}
+                      >
                         <td>
-                          <strong>{comp.staffDisplayName}</strong>
-                          <div className="lv-mono" style={{ fontSize: '11px', color: 'var(--lv-text-muted)' }}>
-                            {comp.staffCode}
+                          <div style={{ fontWeight: 660 }}>{comp.staffDisplayName}</div>
+                          <div className="lv-mono lv-hint">{comp.staffCode}</div>
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 560 }}>
+                            {STAFF_ROLE_LABELS[comp.roleType] ?? comp.roleType}
+                          </div>
+                          <div className="lv-hint">{comp.assayOrPlatform}</div>
+                        </td>
+                        <td style={{ fontSize: '12px', whiteSpace: 'nowrap' }}>
+                          <div style={{ fontWeight: 560 }}>
+                            {COMPETENCY_CYCLE_LABELS[comp.cycleType] ?? comp.cycleType}
+                          </div>
+                          <div className="lv-hint">
+                            Due {formatShortDate(comp.dueDate)} · 1st test{' '}
+                            {formatShortDate(comp.firstTestingDate)}
                           </div>
                         </td>
-                        <td>
-                          <div className="lv-mono">{comp.roleType}</div>
-                          <div style={{ fontSize: '11px', color: 'var(--lv-text-secondary)' }}>
-                            {comp.assayOrPlatform}
+                        <td style={{ minWidth: '125px' }}>
+                          <div
+                            className="lv-mono"
+                            style={{ fontSize: '12px', fontWeight: 650, marginBottom: '4px' }}
+                          >
+                            {completed}/{required} complete
                           </div>
-                        </td>
-                        <td className="lv-mono" style={{ fontSize: '11.5px' }}>
-                          {comp.cycleType}
-                          <br />
-                          Due: {comp.dueDate}
-                          <br />
-                          1st Test: {comp.firstTestingDate}
-                        </td>
-                        <td className="lv-mono">
-                          {ev ? `${ev.completedElementCount}/${ev.requiredElementCount}` : '—'}
+                          <div className="lv-progress-track">
+                            <div
+                              className={`lv-progress-fill ${
+                                completed < required ? 'is-danger' : 'is-ok'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
                           {ev && ev.missingElements.length > 0 && (
-                            <div style={{ fontSize: '10.5px', color: 'var(--lv-danger)', fontFamily: 'var(--lv-font-sans)' }}>
+                            <div
+                              style={{
+                                fontSize: '11px',
+                                color: 'var(--lv-danger)',
+                                marginTop: '4px',
+                              }}
+                            >
                               Missing: {ev.missingElements.join(', ')}
                             </div>
                           )}
                         </td>
-                        <td style={{ fontSize: '11px' }}>
-                          <div>{flags.join(' • ') || 'Standard CLIA 6-El'}</div>
+                        <td style={{ fontSize: '12px', maxWidth: '250px' }}>
+                          <div style={{ color: 'var(--lv-text-secondary)' }}>
+                            {flags.join(' · ') || 'Standard CLIA 6-element'}
+                          </div>
                           {ev && ev.blockingReasons.length > 0 && (
-                            <div style={{ color: 'var(--lv-danger)', marginTop: '2px' }}>
-                              {ev.blockingReasons.join(' | ')}
+                            <div
+                              style={{
+                                color: 'var(--lv-danger)',
+                                fontWeight: 560,
+                                marginTop: '3px',
+                              }}
+                            >
+                              {ev.blockingReasons.join(' · ')}
                             </div>
                           )}
                         </td>
                         <td>
-                          <StatusBadge status={ev?.authStatus ?? comp.authStatus} />
+                          <StatusBadge status={authStatus} />
                         </td>
                         <td>
                           <button
@@ -873,7 +1446,7 @@ export function AccreditationReadinessView({
                             className="lv-btn lv-btn-sm"
                             onClick={() => loadCompetencyDraft(comp)}
                           >
-                            Edit / Remediate
+                            Load in Editor
                           </button>
                         </td>
                       </tr>
@@ -884,22 +1457,28 @@ export function AccreditationReadinessView({
             </div>
           </div>
 
-          <div className="lv-card">
+          <div className="lv-card" ref={compEditorRef}>
             <div className="lv-card-header">
-              <div>
+              <div className="lv-card-title-group">
+                <span className="lv-section-eyebrow">Assessment Editor</span>
                 <h3 className="lv-card-title">
-                  Record / Remediate Staff Competency ({editingStaffCode})
+                  Record or Remediate Competency ({editingStaffCode})
                 </h3>
                 <p className="lv-card-subtitle">
-                  Validates training-before-testing date sequence, Year-1 6-mo &amp; 12-mo cadences, 6 elements (5 for PPM_PROVIDER), &amp; QSO-25-10-CLIA virtual direct observation eligibility.
+                  Confirm initial training precedes first patient testing, check required CLIA elements ({staffRole === 'PPM_PROVIDER' ? '5 required for PPM' : '6 required'}), and attest assessor qualification.
                 </p>
               </div>
+              {staffRole === 'PPM_PROVIDER' && (
+                <span className="lv-meta-tag">PPM 5-Element Rule Active</span>
+              )}
             </div>
 
-            <div className="lv-stack" style={{ gap: '10px' }}>
+            <div className="lv-stack-sm">
               <div className="lv-grid-3col">
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-comp-code">Staff Code (Zero-PHI)</label>
+                  <label className="lv-label" htmlFor="lv-comp-code">
+                    Staff Code (Zero-PHI)
+                  </label>
                   <input
                     id="lv-comp-code"
                     className="lv-input lv-mono"
@@ -908,7 +1487,9 @@ export function AccreditationReadinessView({
                   />
                 </div>
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-comp-name">Display Credential</label>
+                  <label className="lv-label" htmlFor="lv-comp-name">
+                    Display Credential
+                  </label>
                   <input
                     id="lv-comp-name"
                     className="lv-input"
@@ -917,25 +1498,29 @@ export function AccreditationReadinessView({
                   />
                 </div>
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-comp-role">CLIA Role Type</label>
+                  <label className="lv-label" htmlFor="lv-comp-role">
+                    CLIA Role Type
+                  </label>
                   <select
                     id="lv-comp-role"
-                    className="lv-select lv-mono"
+                    className="lv-select"
                     value={staffRole}
                     onChange={(e) => setStaffRole(e.target.value as StaffRoleType)}
                   >
-                    <option value="MLS">MLS (6 Elements)</option>
-                    <option value="MLT">MLT (6 Elements)</option>
-                    <option value="TECH_SUPERVISOR">TECH_SUPERVISOR (6 Elements)</option>
-                    <option value="PPM_PROVIDER">PPM_PROVIDER (5 Elements, No El4 Maint)</option>
-                    <option value="POCT_RN_BSN">POCT_RN_BSN (QSO-25-10 Glucometer Eligible)</option>
+                    <option value="MLS">{STAFF_ROLE_LABELS.MLS}</option>
+                    <option value="MLT">{STAFF_ROLE_LABELS.MLT}</option>
+                    <option value="TECH_SUPERVISOR">{STAFF_ROLE_LABELS.TECH_SUPERVISOR}</option>
+                    <option value="PPM_PROVIDER">{STAFF_ROLE_LABELS.PPM_PROVIDER}</option>
+                    <option value="POCT_RN_BSN">{STAFF_ROLE_LABELS.POCT_RN_BSN}</option>
                   </select>
                 </div>
               </div>
 
               <div className="lv-grid-3col">
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-comp-platform">Assay / Platform</label>
+                  <label className="lv-label" htmlFor="lv-comp-platform">
+                    Assay / Platform
+                  </label>
                   <input
                     id="lv-comp-platform"
                     className="lv-input"
@@ -944,20 +1529,25 @@ export function AccreditationReadinessView({
                   />
                 </div>
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-comp-cycle">Cadence Cycle</label>
+                  <label className="lv-label" htmlFor="lv-comp-cycle">
+                    Cadence Cycle
+                  </label>
                   <select
                     id="lv-comp-cycle"
-                    className="lv-select lv-mono"
+                    className="lv-select"
                     value={staffCycle}
                     onChange={(e) => setStaffCycle(e.target.value as CompetencyCycleType)}
                   >
-                    <option value="YEAR1_6MO">YEAR1_6MO (+6 mo from 1st test)</option>
-                    <option value="YEAR1_12MO">YEAR1_12MO (+12 mo from 1st test)</option>
-                    <option value="ANNUAL">ANNUAL (+12 mo annual renewal)</option>
+                    <option value="YEAR1_6MO">{COMPETENCY_CYCLE_LABELS.YEAR1_6MO}</option>
+                    <option value="YEAR1_12MO">{COMPETENCY_CYCLE_LABELS.YEAR1_12MO}</option>
+                    <option value="ANNUAL">{COMPETENCY_CYCLE_LABELS.ANNUAL}</option>
+                    <option value="NEW_METHOD">{COMPETENCY_CYCLE_LABELS.NEW_METHOD}</option>
                   </select>
                 </div>
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-comp-done">Completed Date</label>
+                  <label className="lv-label" htmlFor="lv-comp-done">
+                    Completed Date
+                  </label>
                   <input
                     id="lv-comp-done"
                     type="date"
@@ -970,7 +1560,9 @@ export function AccreditationReadinessView({
 
               <div className="lv-grid-2col">
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-comp-train">Initial Training Date</label>
+                  <label className="lv-label" htmlFor="lv-comp-train">
+                    Initial Training Date
+                  </label>
                   <input
                     id="lv-comp-train"
                     type="date"
@@ -980,7 +1572,9 @@ export function AccreditationReadinessView({
                   />
                 </div>
                 <div className="lv-field">
-                  <label className="lv-label" htmlFor="lv-comp-first">First Patient Testing Date</label>
+                  <label className="lv-label" htmlFor="lv-comp-first">
+                    First Patient Testing Date
+                  </label>
                   <input
                     id="lv-comp-first"
                     type="date"
@@ -991,58 +1585,105 @@ export function AccreditationReadinessView({
                 </div>
               </div>
 
-              <div className="lv-actions-row" style={{ flexWrap: 'wrap', gap: '12px', fontSize: '12px' }}>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <input type="checkbox" checked={el1} onChange={(e) => setEl1(e.target.checked)} />
-                  El 1: Direct Observation
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <input type="checkbox" checked={el2} onChange={(e) => setEl2(e.target.checked)} />
-                  El 2: Reporting / Recording
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <input type="checkbox" checked={el3} onChange={(e) => setEl3(e.target.checked)} />
-                  El 3: Records Review
-                </label>
-                {staffRole !== 'PPM_PROVIDER' && (
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                    <input type="checkbox" checked={el4} onChange={(e) => setEl4(e.target.checked)} />
-                    El 4: Instrument Maintenance
+              {trainingDateInvalid && (
+                <div className="lv-alert lv-alert-warn">
+                  <div className="lv-alert-title">
+                    <AlertTriangleIcon size={15} />
+                    <span>Training sequence violation</span>
+                  </div>
+                  <div style={{ fontSize: '12.5px' }}>
+                    Initial training ({formatShortDate(staffInitTrain)}) must occur on or before the
+                    first patient testing date ({formatShortDate(staffFirstTest)}).
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div className="lv-label" style={{ marginBottom: '7px' }}>
+                  Required CLIA Competency Elements
+                </div>
+                <div className="lv-check-grid">
+                  {competencyElements
+                    .filter((el) => !el.hidden)
+                    .map((el) => (
+                      <label
+                        key={el.id}
+                        className={`lv-check-card ${el.checked ? 'is-checked' : ''}`}
+                      >
+                        <input
+                          id={el.id}
+                          type="checkbox"
+                          checked={el.checked}
+                          onChange={(e) => el.onChange(e.target.checked)}
+                        />
+                        <div>
+                          <div className="lv-check-title">{el.title}</div>
+                          <div className="lv-check-sub">{el.sub}</div>
+                        </div>
+                      </label>
+                    ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="lv-label" style={{ marginBottom: '7px' }}>
+                  Governance &amp; Assessor Attestations
+                </div>
+                <div className="lv-check-grid">
+                  <label className={`lv-check-card ${staffIsPoct ? 'is-checked' : ''}`}>
+                    <input
+                      id="lv-comp-poct"
+                      type="checkbox"
+                      checked={staffIsPoct}
+                      onChange={(e) => setStaffIsPoct(e.target.checked)}
+                    />
+                    <div>
+                      <div className="lv-check-title">Ward POCT Authorization</div>
+                      <div className="lv-check-sub">ISO 15189:2022 Annex A.4 bedside operator</div>
+                    </div>
                   </label>
-                )}
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <input type="checkbox" checked={el5} onChange={(e) => setEl5(e.target.checked)} />
-                  El 5: Blind Sample / PT
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <input type="checkbox" checked={el6} onChange={(e) => setEl6(e.target.checked)} />
-                  El 6: Problem Solving
-                </label>
+
+                  <label className={`lv-check-card ${virtualObs ? 'is-checked' : ''}`}>
+                    <input
+                      id="lv-comp-virtual"
+                      type="checkbox"
+                      checked={virtualObs}
+                      onChange={(e) => setVirtualObs(e.target.checked)}
+                    />
+                    <div>
+                      <div className="lv-check-title">Virtual Real-Time Observation</div>
+                      <div className="lv-check-sub">Permitted under QSO-25-10-CLIA guidance</div>
+                    </div>
+                  </label>
+
+                  <label
+                    className={`lv-check-card ${assessorQualified ? 'is-checked' : ''}`}
+                  >
+                    <input
+                      id="lv-comp-assessor"
+                      type="checkbox"
+                      checked={assessorQualified}
+                      onChange={(e) => setAssessorQualified(e.target.checked)}
+                    />
+                    <div>
+                      <div className="lv-check-title">Qualified Assessor Sign-Off</div>
+                      <div className="lv-check-sub">42 CFR 493.1449 technical consultant/supervisor</div>
+                    </div>
+                  </label>
+                </div>
               </div>
 
-              <div className="lv-actions-row" style={{ flexWrap: 'wrap', gap: '14px', fontSize: '12px' }}>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <input type="checkbox" checked={staffIsPoct} onChange={(e) => setStaffIsPoct(e.target.checked)} />
-                  Ward POCT (ISO 15189 Annex A.4)
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <input type="checkbox" checked={virtualObs} onChange={(e) => setVirtualObs(e.target.checked)} />
-                  Virtual Real-Time Obs (QSO-25-10-CLIA)
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                  <input type="checkbox" checked={assessorQualified} onChange={(e) => setAssessorQualified(e.target.checked)} />
-                  Qualified 42 CFR 493.1449 Assessor
-                </label>
+              <div className="lv-actions-row" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  id="lv-comp-submit-btn"
+                  className="lv-btn lv-btn-primary"
+                  disabled={busy || !editingStaffCode.trim()}
+                  onClick={handleSaveCompetency}
+                >
+                  {busy ? 'Evaluating Competency…' : 'Evaluate & Save Competency'}
+                </button>
               </div>
-
-              <button
-                type="button"
-                className="lv-btn lv-btn-primary"
-                disabled={busy || !editingStaffCode.trim()}
-                onClick={handleSaveCompetency}
-              >
-                {busy ? 'Evaluating Competency…' : 'Evaluate & Save CLIA Competency'}
-              </button>
             </div>
           </div>
         </div>

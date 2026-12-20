@@ -1,45 +1,61 @@
 import { useMemo, useState } from 'react';
-import type { QcRunRecord, ReagentLotRecord } from '../types';
+import type {
+  QcControlLimitVersionRecord,
+  QcRunRecord,
+  ReagentLotRecord,
+} from '../types';
+import {
+  formatRuleBadge,
+  formatSigned,
+  formatTimestamp,
+  formatValueWithUnit,
+  WESTGARD_RULE_INFO,
+} from '../utils/formatters';
 import { StatusBadge } from './StatusBadge';
 
 type LevelViewMode = 'BOTH' | 'L1' | 'L2';
 
 interface LeveyJenningsSvgProps {
   assayCode: string;
+  assayName?: string;
   runs: QcRunRecord[];
   reagentLots: ReagentLotRecord[];
+  limitVersions?: QcControlLimitVersionRecord[];
   activeLimitLabel?: string;
 }
 
-const CHART_WIDTH = 760;
-const CHART_HEIGHT = 290;
-const PAD_LEFT = 48;
-const PAD_RIGHT = 24;
-const PAD_TOP = 26;
-const PAD_BOTTOM = 44;
+const CHART_WIDTH = 780;
+const CHART_HEIGHT = 310;
+const PAD_LEFT = 58;
+const PAD_RIGHT = 28;
+const PAD_TOP = 38;
+const PAD_BOTTOM = 42;
 const PLOT_W = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
 const PLOT_H = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
+const INNER_X_INSET = 28;
 
 function clampZ(z: number): number {
-  return Math.max(-4.2, Math.min(4.2, z));
+  return Math.max(-4.1, Math.min(4.1, z));
 }
 
 function zToY(z: number): number {
   const clamped = clampZ(z);
-  const normalized = (4.2 - clamped) / 8.4;
+  const normalized = (4.1 - clamped) / 8.2;
   return PAD_TOP + normalized * PLOT_H;
 }
 
 function pointStrokeForRun(verdict: QcRunRecord['verdict'], baseColor: string): string {
-  if (verdict === 'REJECT' || verdict === 'BLOCKED_REPEAT') return '#C04242';
-  if (verdict === 'WARNING') return '#C7821A';
+  if (verdict === 'REJECT' || verdict === 'BLOCKED_REPEAT') return '#D6363F';
+  if (verdict === 'WARNING') return '#D4811C';
   return baseColor;
 }
 
 export function LeveyJenningsSvg({
   assayCode,
+  assayName,
   runs,
   reagentLots,
+  limitVersions = [],
   activeLimitLabel,
 }: LeveyJenningsSvgProps) {
   const [levelMode, setLevelMode] = useState<LevelViewMode>('BOTH');
@@ -55,6 +71,11 @@ export function LeveyJenningsSvg({
     [reagentLots],
   );
 
+  const limitById = useMemo(
+    () => new Map(limitVersions.map((lv) => [lv.id, lv])),
+    [limitVersions],
+  );
+
   const selectedRun = useMemo(() => {
     if (orderedRuns.length === 0) return null;
     return (
@@ -67,7 +88,8 @@ export function LeveyJenningsSvg({
     if (orderedRuns.length <= 1) {
       return PAD_LEFT + PLOT_W / 2;
     }
-    return PAD_LEFT + (idx / (orderedRuns.length - 1)) * PLOT_W;
+    const usableW = PLOT_W - INNER_X_INSET * 2;
+    return PAD_LEFT + INNER_X_INSET + (idx / (orderedRuns.length - 1)) * usableW;
   };
 
   const lotTransitions = useMemo(() => {
@@ -87,39 +109,54 @@ export function LeveyJenningsSvg({
   const l1Path = useMemo(() => {
     if (orderedRuns.length === 0) return '';
     return orderedRuns
-      .map((run, idx) => `${idx === 0 ? 'M' : 'L'} ${xForIndex(idx).toFixed(1)} ${zToY(run.l1Z).toFixed(1)}`)
+      .map(
+        (run, idx) =>
+          `${idx === 0 ? 'M' : 'L'} ${xForIndex(idx).toFixed(1)} ${zToY(run.l1Z).toFixed(1)}`,
+      )
       .join(' ');
   }, [orderedRuns]);
 
   const l2Path = useMemo(() => {
     if (orderedRuns.length === 0) return '';
     return orderedRuns
-      .map((run, idx) => `${idx === 0 ? 'M' : 'L'} ${xForIndex(idx).toFixed(1)} ${zToY(run.l2Z).toFixed(1)}`)
+      .map(
+        (run, idx) =>
+          `${idx === 0 ? 'M' : 'L'} ${xForIndex(idx).toFixed(1)} ${zToY(run.l2Z).toFixed(1)}`,
+      )
       .join(' ');
   }, [orderedRuns]);
 
-  const yBands: Array<{ z: number; label: string; color: string; dash?: string }> = [
-    { z: 3, label: '+3s', color: '#E8B4AE', dash: '3 3' },
-    { z: 2, label: '+2s', color: '#EBC88B', dash: '4 3' },
-    { z: 1, label: '+1s', color: '#DFE7E3' },
-    { z: 0, label: 'Mean', color: '#687A72' },
-    { z: -1, label: '-1s', color: '#DFE7E3' },
-    { z: -2, label: '-2s', color: '#EBC88B', dash: '4 3' },
-    { z: -3, label: '-3s', color: '#E8B4AE', dash: '3 3' },
+  const yBands: Array<{ z: number; label: string; color: string; dash?: string; bold?: boolean }> = [
+    { z: 3, label: '+3 SD', color: '#ECA8AD', dash: '4 3' },
+    { z: 2, label: '+2 SD', color: '#E8C284', dash: '5 3' },
+    { z: 1, label: '+1 SD', color: '#DCE5E0' },
+    { z: 0, label: 'Mean', color: '#586E65', bold: true },
+    { z: -1, label: '-1 SD', color: '#DCE5E0' },
+    { z: -2, label: '-2 SD', color: '#E8C284', dash: '5 3' },
+    { z: -3, label: '-3 SD', color: '#ECA8AD', dash: '4 3' },
   ];
+
+  const selectedLimitL1 = selectedRun ? limitById.get(selectedRun.limitVersionL1Id) : undefined;
+  const selectedLimitL2 = selectedRun ? limitById.get(selectedRun.limitVersionL2Id) : undefined;
+  const selectedLot = selectedRun ? lotById.get(selectedRun.reagentLotId) : undefined;
 
   return (
     <div className="lv-card">
       <div className="lv-card-header">
         <div>
-          <h3 className="lv-card-title">
-            {assayCode} Levey-Jennings Chart (Z-Score Control Plot)
-          </h3>
+          <div className="lv-card-title-group">
+            <h3 className="lv-card-title">
+              Levey-Jennings Z-Score Control Chart
+            </h3>
+            <span className="lv-meta-tag lv-mono">{assayCode}</span>
+          </div>
           <p className="lv-card-subtitle">
-            {activeLimitLabel ?? 'Version-locked control limits • strict > Westgard thresholds'}
+            {activeLimitLabel ??
+              `${assayName ?? assayCode} • Version-locked control targets • Click any run marker to inspect details`}
           </p>
         </div>
-        <div className="lv-subtabs" role="group" aria-label="Control level toggle">
+
+        <div className="lv-subtabs" role="group" aria-label="Control level series toggle">
           {(['BOTH', 'L1', 'L2'] as const).map((mode) => (
             <button
               key={mode}
@@ -127,40 +164,80 @@ export function LeveyJenningsSvg({
               className={`lv-subtab ${levelMode === mode ? 'is-active' : ''}`}
               onClick={() => setLevelMode(mode)}
             >
-              {mode === 'BOTH' ? 'L1 + L2 Overlay' : `Level ${mode.slice(1)}`}
+              {mode === 'BOTH' ? 'L1 + L2 Overlay' : mode === 'L1' ? 'Level 1 Only' : 'Level 2 Only'}
             </button>
           ))}
         </div>
       </div>
 
       {orderedRuns.length === 0 ? (
-        <div className="lv-alert">No QC runs recorded for {assayCode} yet.</div>
+        <div className="lv-alert">No daily QC runs have been recorded for {assayCode} yet.</div>
       ) : (
         <>
           <div className="lv-svg-wrap">
             <svg
               viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
-              width="100%"
-              height="auto"
+              style={{ display: 'block', width: '100%', height: 'auto' }}
               role="img"
-              aria-label={`${assayCode} Levey-Jennings chart across ${orderedRuns.length} QC runs`}
+              aria-label={`${assayCode} Levey-Jennings control chart across ${orderedRuns.length} runs`}
             >
-              {/* ±2s..±3s warning band subtle tint */}
+              {/* Subtle clinical zone bands */}
+              {/* > +3s and < -3s rejection zones */}
+              <rect
+                x={PAD_LEFT}
+                y={PAD_TOP}
+                width={PLOT_W}
+                height={zToY(3) - PAD_TOP}
+                fill="#FEF1F2"
+                opacity="0.65"
+              />
+              <rect
+                x={PAD_LEFT}
+                y={zToY(-3)}
+                width={PLOT_W}
+                height={PAD_TOP + PLOT_H - zToY(-3)}
+                fill="#FEF1F2"
+                opacity="0.65"
+              />
+
+              {/* ±2s..±3s warning bands */}
               <rect
                 x={PAD_LEFT}
                 y={zToY(3)}
                 width={PLOT_W}
                 height={zToY(2) - zToY(3)}
-                fill="#FFF7E9"
-                opacity="0.78"
+                fill="#FFF8EB"
+                opacity="0.82"
               />
               <rect
                 x={PAD_LEFT}
                 y={zToY(-2)}
                 width={PLOT_W}
                 height={zToY(-3) - zToY(-2)}
-                fill="#FFF7E9"
-                opacity="0.78"
+                fill="#FFF8EB"
+                opacity="0.82"
+              />
+
+              {/* ±1s target comfort band */}
+              <rect
+                x={PAD_LEFT}
+                y={zToY(1)}
+                width={PLOT_W}
+                height={zToY(-1) - zToY(1)}
+                fill="#F2FAF6"
+                opacity="0.7"
+              />
+
+              {/* Plot frame border */}
+              <rect
+                x={PAD_LEFT}
+                y={PAD_TOP}
+                width={PLOT_W}
+                height={PLOT_H}
+                fill="none"
+                stroke="#DCE5E0"
+                strokeWidth="1"
+                rx="4"
               />
 
               {/* Horizontal Z-score reference lines */}
@@ -174,17 +251,17 @@ export function LeveyJenningsSvg({
                       x2={PAD_LEFT + PLOT_W}
                       y2={y}
                       stroke={band.color}
-                      strokeWidth={band.z === 0 ? 1.4 : 1}
+                      strokeWidth={band.bold ? 1.5 : 1}
                       strokeDasharray={band.dash}
                     />
                     <text
-                      x={PAD_LEFT - 6}
+                      x={PAD_LEFT - 10}
                       y={y + 3.5}
                       textAnchor="end"
-                      fontSize="10"
+                      fontSize="10.5"
                       fontFamily="ui-monospace, monospace"
-                      fill={band.z === 0 ? '#172923' : '#687A72'}
-                      fontWeight={band.z === 0 ? 700 : 500}
+                      fill={band.bold ? '#10201A' : '#667A71'}
+                      fontWeight={band.bold ? 700 : 500}
                     >
                       {band.label}
                     </text>
@@ -192,9 +269,29 @@ export function LeveyJenningsSvg({
                 );
               })}
 
-              {/* Reagent lot change vertical dividers */}
+              {/* Selected run vertical guide line */}
+              {selectedRun && (() => {
+                const selIdx = orderedRuns.findIndex((r) => r.id === selectedRun.id);
+                if (selIdx < 0) return null;
+                const sx = xForIndex(selIdx);
+                return (
+                  <line
+                    x1={sx}
+                    y1={PAD_TOP}
+                    x2={sx}
+                    y2={PAD_TOP + PLOT_H}
+                    stroke="#0F6A53"
+                    strokeOpacity="0.22"
+                    strokeWidth="1.5"
+                  />
+                );
+              })()}
+
+              {/* Reagent lot transition vertical dividers with clean pill tags */}
               {lotTransitions.map((t) => {
                 const x = (xForIndex(t.idx - 1) + xForIndex(t.idx)) / 2;
+                const pillW = Math.min(126, Math.max(76, t.lotNumber.length * 6.4 + 14));
+                const pillX = Math.min(PAD_LEFT + PLOT_W - pillW - 4, x + 5);
                 return (
                   <g key={`${t.idx}-${t.lotNumber}`}>
                     <line
@@ -202,16 +299,28 @@ export function LeveyJenningsSvg({
                       y1={PAD_TOP}
                       x2={x}
                       y2={PAD_TOP + PLOT_H}
-                      stroke="#7C9086"
-                      strokeWidth="1"
+                      stroke="#667A71"
+                      strokeWidth="1.2"
                       strokeDasharray="4 4"
                     />
+                    <rect
+                      x={pillX}
+                      y={PAD_TOP + 5}
+                      width={pillW}
+                      height="17"
+                      rx="4"
+                      fill="#FFFFFF"
+                      stroke="#C3D2CA"
+                      strokeWidth="1"
+                    />
                     <text
-                      x={x + 4}
-                      y={PAD_TOP + 10}
+                      x={pillX + pillW / 2}
+                      y={PAD_TOP + 16.5}
+                      textAnchor="middle"
                       fontSize="9.5"
                       fontFamily="ui-monospace, monospace"
-                      fill="#52645C"
+                      fontWeight="600"
+                      fill="#43574F"
                     >
                       {t.lotNumber}
                     </text>
@@ -219,20 +328,22 @@ export function LeveyJenningsSvg({
                 );
               })}
 
-              {/* L1 series */}
+              {/* Level 1 series */}
               {(levelMode === 'BOTH' || levelMode === 'L1') && (
                 <>
                   <path
                     d={l1Path}
                     fill="none"
-                    stroke="#176B52"
-                    strokeWidth="2.1"
+                    stroke="#0F6A53"
+                    strokeWidth="2.25"
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
                   />
                   {orderedRuns.map((run, idx) => {
                     const cx = xForIndex(idx);
                     const cy = zToY(run.l1Z);
                     const isSelected = selectedRun?.id === run.id;
-                    const strokeColor = pointStrokeForRun(run.verdict, '#176B52');
+                    const strokeColor = pointStrokeForRun(run.verdict, '#0F6A53');
                     const isBlocked = run.verdict === 'BLOCKED_REPEAT';
                     return (
                       <g
@@ -240,23 +351,25 @@ export function LeveyJenningsSvg({
                         style={{ cursor: 'pointer' }}
                         onClick={() => setSelectedRunId(run.id)}
                       >
+                        {/* Generous invisible hit circle for mobile touch ergonomics */}
+                        <circle cx={cx} cy={cy} r="14" fill="transparent" />
                         {isSelected && (
                           <circle
                             cx={cx}
                             cy={cy}
-                            r="9"
-                            fill="none"
-                            stroke="#172923"
-                            strokeWidth="1.2"
+                            r="9.5"
+                            fill="rgba(15, 106, 83, 0.1)"
+                            stroke="#10201A"
+                            strokeWidth="1.3"
                           />
                         )}
                         <circle
                           cx={cx}
                           cy={cy}
-                          r={run.verdict === 'ACCEPT' ? 4.2 : 5.5}
+                          r={run.verdict === 'ACCEPT' ? 4.5 : 5.8}
                           fill={run.verdict === 'ACCEPT' ? '#FFFFFF' : strokeColor}
                           stroke={strokeColor}
-                          strokeWidth="2"
+                          strokeWidth="2.1"
                           strokeDasharray={isBlocked ? '2 2' : undefined}
                         />
                       </g>
@@ -265,21 +378,23 @@ export function LeveyJenningsSvg({
                 </>
               )}
 
-              {/* L2 series */}
+              {/* Level 2 series */}
               {(levelMode === 'BOTH' || levelMode === 'L2') && (
                 <>
                   <path
                     d={l2Path}
                     fill="none"
-                    stroke="#2C434E"
-                    strokeWidth="1.8"
+                    stroke="#1D5E75"
+                    strokeWidth="2"
                     strokeDasharray={levelMode === 'BOTH' ? '5 3' : undefined}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
                   />
                   {orderedRuns.map((run, idx) => {
                     const cx = xForIndex(idx);
                     const cy = zToY(run.l2Z);
                     const isSelected = selectedRun?.id === run.id;
-                    const strokeColor = pointStrokeForRun(run.verdict, '#2C434E');
+                    const strokeColor = pointStrokeForRun(run.verdict, '#1D5E75');
                     const isBlocked = run.verdict === 'BLOCKED_REPEAT';
                     return (
                       <g
@@ -287,22 +402,23 @@ export function LeveyJenningsSvg({
                         style={{ cursor: 'pointer' }}
                         onClick={() => setSelectedRunId(run.id)}
                       >
+                        <circle cx={cx} cy={cy} r="14" fill="transparent" />
                         {isSelected && (
                           <circle
                             cx={cx}
                             cy={cy}
-                            r="9"
-                            fill="none"
-                            stroke="#172923"
-                            strokeWidth="1.2"
+                            r="9.5"
+                            fill="rgba(29, 94, 117, 0.1)"
+                            stroke="#10201A"
+                            strokeWidth="1.3"
                           />
                         )}
                         <rect
-                          x={cx - 4.2}
-                          y={cy - 4.2}
-                          width="8.4"
-                          height="8.4"
-                          rx="1.5"
+                          x={cx - 4.4}
+                          y={cy - 4.4}
+                          width="8.8"
+                          height="8.8"
+                          rx="1.8"
                           fill={run.verdict === 'ACCEPT' ? '#FFFFFF' : strokeColor}
                           stroke={strokeColor}
                           strokeWidth="2"
@@ -317,20 +433,22 @@ export function LeveyJenningsSvg({
               {/* X-axis Run Sequence ticks */}
               {orderedRuns.map((run, idx) => {
                 const showTick =
-                  orderedRuns.length <= 14 ||
+                  orderedRuns.length <= 15 ||
                   idx === 0 ||
                   idx === orderedRuns.length - 1 ||
                   idx % Math.ceil(orderedRuns.length / 10) === 0;
                 if (!showTick) return null;
+                const isSelected = selectedRun?.id === run.id;
                 return (
                   <text
                     key={`tick-${run.id}`}
                     x={xForIndex(idx)}
-                    y={CHART_HEIGHT - 16}
+                    y={CHART_HEIGHT - 14}
                     textAnchor="middle"
-                    fontSize="10"
+                    fontSize="10.5"
                     fontFamily="ui-monospace, monospace"
-                    fill="#52645C"
+                    fontWeight={isSelected ? 700 : 500}
+                    fill={isSelected ? '#10201A' : '#586E65'}
                   >
                     R{run.runSeq}
                   </text>
@@ -338,71 +456,115 @@ export function LeveyJenningsSvg({
               })}
 
               {/* Legend row */}
-              <g transform={`translate(${PAD_LEFT}, 12)`}>
-                <circle cx="5" cy="0" r="3.5" fill="#FFFFFF" stroke="#176B52" strokeWidth="2" />
-                <text x="13" y="3.5" fontSize="10" fill="#52645C">
-                  L1 Normal Z
+              <g transform={`translate(${PAD_LEFT}, 18)`}>
+                <circle cx="5" cy="0" r="4" fill="#FFFFFF" stroke="#0F6A53" strokeWidth="2" />
+                <text x="14" y="3.5" fontSize="10.5" fontWeight="600" fill="#43574F">
+                  Level 1 (Normal)
                 </text>
-                <rect x="88" y="-3.5" width="7" height="7" rx="1" fill="#FFFFFF" stroke="#2C434E" strokeWidth="1.8" />
-                <text x="100" y="3.5" fontSize="10" fill="#52645C">
-                  L2 High Z
+
+                <rect
+                  x="116"
+                  y="-4"
+                  width="8"
+                  height="8"
+                  rx="1.5"
+                  fill="#FFFFFF"
+                  stroke="#1D5E75"
+                  strokeWidth="1.9"
+                />
+                <text x="129" y="3.5" fontSize="10.5" fontWeight="600" fill="#43574F">
+                  Level 2 (High)
                 </text>
-                <circle cx="170" cy="0" r="4" fill="#C7821A" />
-                <text x="179" y="3.5" fontSize="10" fill="#986018">
-                  Warning (1_2s)
+
+                <circle cx="222" cy="0" r="4.5" fill="#D4811C" />
+                <text x="232" y="3.5" fontSize="10.5" fontWeight="600" fill="#8F5310">
+                  Early Warning (2–3 SD)
                 </text>
-                <circle cx="272" cy="0" r="4" fill="#C04242" />
-                <text x="281" y="3.5" fontSize="10" fill="#A63838">
-                  Reject / Blocked
+
+                <circle cx="366" cy="0" r="4.5" fill="#D6363F" />
+                <text x="376" y="3.5" fontSize="10.5" fontWeight="600" fill="#AD242C">
+                  Rejection / Hold (&gt;3 SD or Multirule)
                 </text>
               </g>
             </svg>
           </div>
 
+          {/* Selected Run Clinical Inspector */}
           {selectedRun && (
-            <div
-              className="lv-alert"
-              style={{
-                marginTop: '10px',
-                display: 'flex',
-                flexWrap: 'wrap',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: '10px',
-              }}
-            >
-              <div>
-                <div className="lv-actions-row" style={{ gap: '8px' }}>
-                  <strong className="lv-mono">Run #{selectedRun.runSeq}</strong>
+            <div className="lv-run-inspector">
+              <div className="lv-stack-sm" style={{ gap: '5px', flex: '1 1 340px' }}>
+                <div className="lv-actions-row">
+                  <strong className="lv-mono" style={{ fontSize: '13.5px' }}>
+                    Run #{selectedRun.runSeq}
+                  </strong>
                   <StatusBadge status={selectedRun.verdict} />
                   {selectedRun.linkedCapaKey && (
-                    <span className="lv-badge lv-badge-danger lv-mono">
-                      CAPA {selectedRun.linkedCapaKey}
-                    </span>
+                    <StatusBadge
+                      status="REJECT"
+                      label={`CAPA ${selectedRun.linkedCapaKey}`}
+                    />
                   )}
-                  <span className="lv-mono" style={{ fontSize: '11px', color: 'var(--lv-text-muted)' }}>
-                    {selectedRun.runTimestamp}
+                  <span style={{ fontSize: '12px', color: 'var(--lv-text-muted)' }}>
+                    {formatTimestamp(selectedRun.runTimestamp)}
                   </span>
                 </div>
-                <div className="lv-mono" style={{ marginTop: '4px', fontSize: '12px' }}>
-                  L1: {selectedRun.l1Value} (Z={selectedRun.l1Z >= 0 ? `+${selectedRun.l1Z.toFixed(3)}` : selectedRun.l1Z.toFixed(3)})
-                  {' • '}
-                  L2: {selectedRun.l2Value} (Z={selectedRun.l2Z >= 0 ? `+${selectedRun.l2Z.toFixed(3)}` : selectedRun.l2Z.toFixed(3)})
-                  {selectedRun.errorClass ? ` • Error: ${selectedRun.errorClass}` : ''}
+
+                <div className="lv-actions-row" style={{ gap: '14px', fontSize: '12.5px' }}>
+                  <span>
+                    <strong style={{ color: 'var(--lv-text-secondary)' }}>Level 1:</strong>{' '}
+                    <span className="lv-mono" style={{ fontWeight: 650 }}>
+                      {formatValueWithUnit(selectedRun.l1Value, assayCode)} (
+                      {formatSigned(selectedRun.l1Z, 2, 's')})
+                    </span>
+                  </span>
+                  <span>
+                    <strong style={{ color: 'var(--lv-text-secondary)' }}>Level 2:</strong>{' '}
+                    <span className="lv-mono" style={{ fontWeight: 650 }}>
+                      {formatValueWithUnit(selectedRun.l2Value, assayCode)} (
+                      {formatSigned(selectedRun.l2Z, 2, 's')})
+                    </span>
+                  </span>
                 </div>
+
                 {(selectedRun.warnings.length > 0 || selectedRun.rejections.length > 0) && (
-                  <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--lv-text-secondary)' }}>
-                    Rules:{' '}
-                    {[...selectedRun.rejections, ...selectedRun.warnings]
-                      .map((f) => `${f.rule} (${f.message})`)
-                      .join(' | ')}
+                  <div style={{ fontSize: '12px', color: 'var(--lv-text-secondary)', marginTop: '2px' }}>
+                    {[...selectedRun.rejections, ...selectedRun.warnings].map((finding, fIdx) => {
+                      const ruleInfo = WESTGARD_RULE_INFO[finding.rule];
+                      return (
+                        <div key={`${finding.rule}-${fIdx}`} style={{ marginTop: fIdx > 0 ? '3px' : 0 }}>
+                          <strong className="lv-mono">[{formatRuleBadge(finding.rule)}]</strong>{' '}
+                          {ruleInfo ? `${ruleInfo.plain} — ` : ''}
+                          <span>{finding.message}</span>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
-              <div className="lv-mono" style={{ fontSize: '10.5px', color: 'var(--lv-text-muted)' }}>
-                Lot: {lotById.get(selectedRun.reagentLotId)?.lotNumber ?? selectedRun.reagentLotId}
-                <br />
-                Limit L1: {selectedRun.limitVersionL1Id.slice(0, 14)}…
+
+              <div
+                style={{
+                  fontSize: '11.5px',
+                  color: 'var(--lv-text-muted)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '3px',
+                }}
+              >
+                <div>
+                  Reagent Lot:{' '}
+                  <strong className="lv-mono" style={{ color: 'var(--lv-text-primary)' }}>
+                    {selectedLot?.lotNumber ?? 'Active Lot'}
+                  </strong>
+                </div>
+                <div>
+                  Limits:{' '}
+                  <span className="lv-mono">
+                    {selectedLimitL1 && selectedLimitL2
+                      ? `L1 μ=${selectedLimitL1.targetMean} (1s=${selectedLimitL1.targetSd}) · L2 μ=${selectedLimitL2.targetMean} (1s=${selectedLimitL2.targetSd})`
+                      : `Policy ${selectedRun.policyVersion}`}
+                  </span>
+                </div>
               </div>
             </div>
           )}

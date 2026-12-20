@@ -6,6 +6,9 @@ import {
 } from '../api';
 import { triggerBrowserDownload } from '../browserActions';
 import type { ImportCsvIqcResponse } from '../types';
+import { formatSigned } from '../utils/formatters';
+import { DownloadIcon, ShieldCheckIcon, UploadIcon } from './Icons';
+import { StatusBadge } from './StatusBadge';
 
 interface CsvImportModalProps {
   assayCode: string;
@@ -19,7 +22,7 @@ function buildSampleSafeCsv(lotNumber?: string): string {
   const lot = lotNumber && lotNumber.trim() ? lotNumber.trim() : 'LOT-HBA1C-04';
   return [
     'run_timestamp,l1_value,l2_value,l3_value,reagent_lot_number,operator_note',
-    `2026-12-01T14:00:00Z,6.01,9.50,,${lot},Routine daily IQC verification`,
+    `2026-12-01T14:00:00Z,6.01,9.50,,${lot},Routine daily quality control check`,
   ].join('\n');
 }
 
@@ -50,6 +53,17 @@ export function CsvImportModal({
       setErrorMessage(null);
     }
   }, [open, assayCode, defaultLotNumber]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -99,15 +113,26 @@ export function CsvImportModal({
   };
 
   return (
-    <div className="lv-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="csv-modal-title">
+    <div
+      className="lv-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="csv-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="lv-modal">
         <div className="lv-card-header">
           <div>
-            <h3 id="csv-modal-title" className="lv-card-title">
-              Import Validated IQC CSV ({assayCode})
-            </h3>
+            <div className="lv-card-title-group">
+              <h3 id="csv-modal-title" className="lv-card-title">
+                Batch Import Daily QC Runs
+              </h3>
+              <span className="lv-meta-tag lv-mono">{assayCode}</span>
+            </div>
             <p className="lv-card-subtitle">
-              Enforces strict headers (run_timestamp, l1_value, l2_value, l3_value, reagent_lot_number, operator_note) and Zero-PHI Safe Harbor blocking.
+              Validates CSV columns and blocks any patient identifiers (HIPAA 18 Safe Harbor check) before saving.
             </p>
           </div>
           <button type="button" className="lv-btn lv-btn-sm" onClick={onClose}>
@@ -115,10 +140,21 @@ export function CsvImportModal({
           </button>
         </div>
 
-        <div className="lv-actions-row" style={{ marginBottom: '10px', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
-          <div className="lv-actions-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
+        <div
+          className="lv-well"
+          style={{
+            marginBottom: '12px',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+          }}
+        >
+          <div className="lv-actions-row">
             <button type="button" className="lv-btn lv-btn-sm" onClick={handleDownloadTemplate}>
-              Download CSV Template
+              <DownloadIcon size={13} />
+              <span>CSV Template</span>
             </button>
             <button
               type="button"
@@ -129,7 +165,7 @@ export function CsvImportModal({
                 setErrorMessage(null);
               }}
             >
-              Load Safe Sample
+              Safe Example
             </button>
             <button
               type="button"
@@ -140,11 +176,13 @@ export function CsvImportModal({
                 setErrorMessage(null);
               }}
             >
-              Load PHI-Blocked Test
+              Test PHI Blocker
             </button>
           </div>
-          <label className="lv-btn lv-btn-sm" style={{ cursor: 'pointer' }}>
-            Upload .CSV File
+
+          <label className="lv-btn lv-btn-sm lv-btn-soft" style={{ cursor: 'pointer' }}>
+            <UploadIcon size={13} />
+            <span>Choose .CSV File</span>
             <input
               type="file"
               accept=".csv,text/csv"
@@ -154,35 +192,42 @@ export function CsvImportModal({
           </label>
         </div>
 
-        <div className="lv-field" style={{ marginBottom: '12px' }}>
-          <label className="lv-label" htmlFor="lv-csv-textarea">
-            CSV Payload (paste or edit)
-          </label>
+        <div className="lv-field" style={{ marginBottom: '14px' }}>
+          <div className="lv-label-row">
+            <label className="lv-label" htmlFor="lv-csv-textarea">
+              CSV Rows (paste or edit directly)
+            </label>
+            <span className="lv-hint" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+              <ShieldCheckIcon size={12} /> Zero-PHI Guard Active
+            </span>
+          </div>
           <textarea
             id="lv-csv-textarea"
             className="lv-textarea lv-mono"
-            style={{ minHeight: '130px' }}
+            style={{ minHeight: '136px', fontSize: '12.5px' }}
             value={csvText}
             onChange={(e) => setCsvText(e.target.value)}
           />
         </div>
 
         {errorMessage && (
-          <div className="lv-alert lv-alert-danger" style={{ marginBottom: '10px' }}>
+          <div className="lv-alert lv-alert-danger" style={{ marginBottom: '12px' }}>
             <div className="lv-alert-title">Import Rejected</div>
             <div>{errorMessage}</div>
           </div>
         )}
 
         {result && !result.imported && (
-          <div className="lv-alert lv-alert-danger" style={{ marginBottom: '10px' }}>
+          <div className="lv-alert lv-alert-danger" style={{ marginBottom: '12px' }}>
             <div className="lv-alert-title">
-              Validation Failed ({result.errorCode ?? 'CSV_VALIDATION_FAILED'})
+              {result.errorCode === 'PHI_GUARD_BLOCKED'
+                ? 'Blocked by Zero-PHI Safeguard — Patient Identifier Detected'
+                : 'CSV Schema Validation Failed'}
             </div>
             <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
               {result.errors.map((err, idx) => (
-                <li key={`${err.rowNumber}-${err.code}-${idx}`} className="lv-mono">
-                  Row {err.rowNumber} [{err.code}]: {err.message}
+                <li key={`${err.rowNumber}-${err.code}-${idx}`} style={{ fontSize: '12px', marginBottom: '2px' }}>
+                  <strong className="lv-mono">Row {err.rowNumber}:</strong> {err.message}
                 </li>
               ))}
             </ul>
@@ -190,14 +235,18 @@ export function CsvImportModal({
         )}
 
         {result && result.imported && (
-          <div className="lv-alert lv-alert-ok" style={{ marginBottom: '10px' }}>
+          <div className="lv-alert lv-alert-ok" style={{ marginBottom: '12px' }}>
             <div className="lv-alert-title">
-              Imported {result.results.length} IQC Run(s) into {assayCode}
+              Successfully Evaluated {result.results.length} QC Run{result.results.length === 1 ? '' : 's'}
             </div>
-            <div style={{ marginTop: '4px' }}>
+            <div className="lv-stack-sm" style={{ marginTop: '6px', gap: '4px' }}>
               {result.results.map((r) => (
-                <div key={r.run.id} className="lv-mono">
-                  Run #{r.run.runSeq}: {r.verdict} (L1 Z={r.run.l1Z.toFixed(2)}, L2 Z={r.run.l2Z.toFixed(2)})
+                <div key={r.run.id} className="lv-actions-row" style={{ fontSize: '12px' }}>
+                  <strong className="lv-mono">Run #{r.run.runSeq}</strong>
+                  <StatusBadge status={r.verdict} compact />
+                  <span className="lv-mono">
+                    L1 Z={formatSigned(r.run.l1Z, 2, 's')} · L2 Z={formatSigned(r.run.l2Z, 2, 's')}
+                  </span>
                 </div>
               ))}
             </div>
@@ -205,13 +254,17 @@ export function CsvImportModal({
         )}
 
         <div className="lv-actions-row" style={{ justifyContent: 'flex-end' }}>
+          <button type="button" className="lv-btn" onClick={onClose}>
+            Cancel
+          </button>
           <button
             type="button"
             className="lv-btn lv-btn-primary"
             disabled={busy || !csvText.trim()}
             onClick={handleSubmit}
           >
-            {busy ? 'Evaluating CSV Rows…' : `Import into ${assayCode}`}
+            <UploadIcon size={14} />
+            <span>{busy ? 'Validating & Importing…' : `Validate & Import into ${assayCode}`}</span>
           </button>
         </div>
       </div>
