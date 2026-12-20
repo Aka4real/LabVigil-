@@ -31,8 +31,8 @@ function zToY(z: number): number {
 }
 
 function pointStrokeForRun(verdict: QcRunRecord['verdict'], baseColor: string): string {
-  if (verdict === 'REJECT' || verdict === 'BLOCKED_REPEAT') return '#DC2626';
-  if (verdict === 'WARNING') return '#D97706';
+  if (verdict === 'REJECT' || verdict === 'BLOCKED_REPEAT') return '#C04242';
+  if (verdict === 'WARNING') return '#C7821A';
   return baseColor;
 }
 
@@ -99,13 +99,13 @@ export function LeveyJenningsSvg({
   }, [orderedRuns]);
 
   const yBands: Array<{ z: number; label: string; color: string; dash?: string }> = [
-    { z: 3, label: '+3s', color: '#FCA5A5', dash: '3 3' },
-    { z: 2, label: '+2s', color: '#FCD34D', dash: '4 3' },
-    { z: 1, label: '+1s', color: '#E5E7EB' },
-    { z: 0, label: 'Mean', color: '#71717A' },
-    { z: -1, label: '-1s', color: '#E5E7EB' },
-    { z: -2, label: '-2s', color: '#FCD34D', dash: '4 3' },
-    { z: -3, label: '-3s', color: '#FCA5A5', dash: '3 3' },
+    { z: 3, label: '+3s', color: '#E8B4AE', dash: '3 3' },
+    { z: 2, label: '+2s', color: '#EBC88B', dash: '4 3' },
+    { z: 1, label: '+1s', color: '#DFE7E3' },
+    { z: 0, label: 'Mean', color: '#687A72' },
+    { z: -1, label: '-1s', color: '#DFE7E3' },
+    { z: -2, label: '-2s', color: '#EBC88B', dash: '4 3' },
+    { z: -3, label: '-3s', color: '#E8B4AE', dash: '3 3' },
   ];
 
   return (
@@ -151,16 +151,16 @@ export function LeveyJenningsSvg({
                 y={zToY(3)}
                 width={PLOT_W}
                 height={zToY(2) - zToY(3)}
-                fill="#FFFBEB"
-                opacity="0.7"
+                fill="#FFF7E9"
+                opacity="0.78"
               />
               <rect
                 x={PAD_LEFT}
                 y={zToY(-2)}
                 width={PLOT_W}
                 height={zToY(-3) - zToY(-2)}
-                fill="#FFFBEB"
-                opacity="0.7"
+                fill="#FFF7E9"
+                opacity="0.78"
               />
 
               {/* Horizontal Z-score reference lines */}
@@ -183,7 +183,7 @@ export function LeveyJenningsSvg({
                       textAnchor="end"
                       fontSize="10"
                       fontFamily="ui-monospace, monospace"
-                      fill={band.z === 0 ? '#18181B' : '#71717A'}
+                      fill={band.z === 0 ? '#172923' : '#687A72'}
                       fontWeight={band.z === 0 ? 700 : 500}
                     >
                       {band.label}
@@ -202,7 +202,7 @@ export function LeveyJenningsSvg({
                       y1={PAD_TOP}
                       x2={x}
                       y2={PAD_TOP + PLOT_H}
-                      stroke="#64748B"
+                      stroke="#7C9086"
                       strokeWidth="1"
                       strokeDasharray="4 4"
                     />
@@ -211,7 +211,7 @@ export function LeveyJenningsSvg({
                       y={PAD_TOP + 10}
                       fontSize="9.5"
                       fontFamily="ui-monospace, monospace"
-                      fill="#475569"
+                      fill="#52645C"
                     >
                       {t.lotNumber}
                     </text>
@@ -225,14 +225,14 @@ export function LeveyJenningsSvg({
                   <path
                     d={l1Path}
                     fill="none"
-                    stroke="#0F766E"
-                    strokeWidth="2"
+                    stroke="#176B52"
+                    strokeWidth="2.1"
                   />
                   {orderedRuns.map((run, idx) => {
                     const cx = xForIndex(idx);
                     const cy = zToY(run.l1Z);
                     const isSelected = selectedRun?.id === run.id;
-                    const strokeColor = pointStrokeForRun(run.verdict, '#0F766E');
+                    const strokeColor = pointStrokeForRun(run.verdict, '#176B52');
                     const isBlocked = run.verdict === 'BLOCKED_REPEAT';
                     return (
                       <g
@@ -246,7 +246,7 @@ export function LeveyJenningsSvg({
                             cy={cy}
                             r="9"
                             fill="none"
-                            stroke="#18181B"
+                            stroke="#172923"
                             strokeWidth="1.2"
                           />
                         )}
@@ -271,7 +271,7 @@ export function LeveyJenningsSvg({
                   <path
                     d={l2Path}
                     fill="none"
-                    stroke="#334155"
+                    stroke="#2C434E"
                     strokeWidth="1.8"
                     strokeDasharray={levelMode === 'BOTH' ? '5 3' : undefined}
                   />
@@ -279,7 +279,7 @@ export function LeveyJenningsSvg({
                     const cx = xForIndex(idx);
                     const cy = zToY(run.l2Z);
                     const isSelected = selectedRun?.id === run.id;
-                    const strokeColor = pointStrokeForRun(run.verdict, '#334155');
+                    const strokeColor = pointStrokeForRun(run.verdict, '#2C434E');
                     const isBlocked = run.verdict === 'BLOCKED_REPEAT';
                     return (
                       <g
@@ -293,7 +293,7 @@ export function LeveyJenningsSvg({
                             cy={cy}
                             r="9"
                             fill="none"
-                            stroke="#18181B"
+                            stroke="#172923"
                             strokeWidth="1.2"
                           />
                         )}
@@ -330,7 +330,7 @@ export function LeveyJenningsSvg({
                     textAnchor="middle"
                     fontSize="10"
                     fontFamily="ui-monospace, monospace"
-                    fill="#52525B"
+                    fill="#52645C"
                   >
                     R{run.runSeq}
                   </text>
@@ -339,20 +339,20 @@ export function LeveyJenningsSvg({
 
               {/* Legend row */}
               <g transform={`translate(${PAD_LEFT}, 12)`}>
-                <circle cx="5" cy="0" r="3.5" fill="#FFFFFF" stroke="#0F766E" strokeWidth="2" />
-                <text x="13" y="3.5" fontSize="10" fill="#52525B">
+                <circle cx="5" cy="0" r="3.5" fill="#FFFFFF" stroke="#176B52" strokeWidth="2" />
+                <text x="13" y="3.5" fontSize="10" fill="#52645C">
                   L1 Normal Z
                 </text>
-                <rect x="88" y="-3.5" width="7" height="7" rx="1" fill="#FFFFFF" stroke="#334155" strokeWidth="1.8" />
-                <text x="100" y="3.5" fontSize="10" fill="#52525B">
+                <rect x="88" y="-3.5" width="7" height="7" rx="1" fill="#FFFFFF" stroke="#2C434E" strokeWidth="1.8" />
+                <text x="100" y="3.5" fontSize="10" fill="#52645C">
                   L2 High Z
                 </text>
-                <circle cx="170" cy="0" r="4" fill="#D97706" />
-                <text x="179" y="3.5" fontSize="10" fill="#B45309">
+                <circle cx="170" cy="0" r="4" fill="#C7821A" />
+                <text x="179" y="3.5" fontSize="10" fill="#986018">
                   Warning (1_2s)
                 </text>
-                <circle cx="272" cy="0" r="4" fill="#DC2626" />
-                <text x="281" y="3.5" fontSize="10" fill="#B91C1C">
+                <circle cx="272" cy="0" r="4" fill="#C04242" />
+                <text x="281" y="3.5" fontSize="10" fill="#A63838">
                   Reject / Blocked
                 </text>
               </g>

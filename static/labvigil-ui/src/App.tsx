@@ -45,6 +45,7 @@ export function App() {
 
   const [loading, setLoading] = useState(true);
   const [seedBusy, setSeedBusy] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerInfo, setBannerInfo] = useState<string | null>(null);
 
@@ -112,7 +113,8 @@ export function App() {
   }, [bootstrap]);
 
   const handleSeedDemo = async (force = false) => {
-    setSeedBusy(force ? 'Reseeding Synthetic Cohort…' : 'Seeding Synthetic Cohort…');
+    setConfirmReset(false);
+    setSeedBusy(force ? 'Reseeding Practice Data…' : 'Loading Practice Data…');
     setBannerError(null);
     setBannerInfo(null);
     try {
@@ -131,10 +133,10 @@ export function App() {
       await loadSnapshotOnly();
       if (poll.completed && poll.seedStatus) {
         setBannerInfo(
-          `Demo cohort seeded in ${poll.seedStatus.durationMs}ms • Primary CAPA: ${poll.seedStatus.jiraIssueKey} • Audit chain: ${poll.seedStatus.auditChainStatus}.`,
+          `Practice dataset loaded in ${poll.seedStatus.durationMs}ms • Primary CAPA: ${poll.seedStatus.jiraIssueKey} • Audit chain: ${poll.seedStatus.auditChainStatus}.`,
         );
       } else {
-        setBannerInfo('Async seed job completed and workspace synchronized.');
+        setBannerInfo('Practice dataset synchronized.');
       }
     } catch (error) {
       setBannerError(error instanceof Error ? error.message : String(error));
@@ -144,7 +146,8 @@ export function App() {
   };
 
   const handleResetDemo = async () => {
-    setSeedBusy('Clearing Demo Data…');
+    setConfirmReset(false);
+    setSeedBusy('Clearing Practice Data…');
     setBannerError(null);
     setBannerInfo(null);
     try {
@@ -157,7 +160,7 @@ export function App() {
       setSnapshot(null);
       setSeedStatus(null);
       setFocusedCapaKey(null);
-      setBannerInfo('All 12 Forge SQL tables and recovery KVS markers cleaned.');
+      setBannerInfo('All 12 Forge SQL tables and pending recovery markers cleared.');
     } catch (error) {
       setBannerError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -174,9 +177,30 @@ export function App() {
     return <CapaPanelView issueKey={context.issueKey} compactPanel />;
   }
 
-  const openCapaCount = snapshot
-    ? snapshot.capas.filter((c) => !snapshot.gateByCapaKey[c.jiraIssueKey]?.allowed).length
-    : 0;
+  const lockedAssays = snapshot
+    ? snapshot.assays.filter((a) => a.lockStatus !== 'IN_CONTROL')
+    : [];
+  const openCapas = snapshot
+    ? snapshot.capas.filter((c) => !snapshot.gateByCapaKey[c.jiraIssueKey]?.allowed)
+    : [];
+  const quarantinedLots = snapshot
+    ? snapshot.reagentLots.filter((l) => l.status.includes('QUARANTINED'))
+    : [];
+  const overdueComps = snapshot
+    ? snapshot.staffEvaluations.filter((e) => e.authStatus === 'OVERDUE_HOLD')
+    : [];
+  const activeExcursions = snapshot
+    ? snapshot.envLogs.filter((e) => e.excursionFlag)
+    : [];
+
+  const openCapaCount = openCapas.length;
+  const totalAttentionItems =
+    lockedAssays.length +
+    openCapas.length +
+    quarantinedLots.length +
+    overdueComps.length +
+    activeExcursions.length;
+  const hasCriticalHold = lockedAssays.length > 0 || openCapas.length > 0;
 
   return (
     <div className="lv-shell">
@@ -186,7 +210,7 @@ export function App() {
           <div className="lv-brand-title-row">
             <h1 className="lv-brand-title">LabVigil</h1>
             <span className="lv-badge lv-badge-accent">Laboratory quality workspace</span>
-            <span className="lv-badge">Patient identifiers protected</span>
+            <span className="lv-badge">Zero-PHI • CLIA 2025 &amp; ISO 15189</span>
             {ownership && (
               <StatusBadge
                 status={ownership.source}
@@ -199,7 +223,7 @@ export function App() {
             )}
           </div>
           <p className="lv-brand-sub">
-            A clear view of quality control, reagent performance, investigations and laboratory readiness.
+            A clear view of daily quality control, reagent lot performance, CAPA investigations, and laboratory readiness.
           </p>
         </div>
 
@@ -217,14 +241,35 @@ export function App() {
               >
                 {seedBusy ? seedBusy : 'Reseed Demo Cohort'}
               </button>
-              <button
-                type="button"
-                className="lv-btn lv-btn-sm lv-btn-danger"
-                disabled={seedBusy !== null}
-                onClick={handleResetDemo}
-              >
-                Reset Clean
-              </button>
+              {confirmReset ? (
+                <>
+                  <button
+                    type="button"
+                    className="lv-btn lv-btn-sm lv-btn-danger"
+                    disabled={seedBusy !== null}
+                    onClick={handleResetDemo}
+                  >
+                    Confirm Reset
+                  </button>
+                  <button
+                    type="button"
+                    className="lv-btn lv-btn-sm"
+                    disabled={seedBusy !== null}
+                    onClick={() => setConfirmReset(false)}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="lv-btn lv-btn-sm lv-btn-danger"
+                  disabled={seedBusy !== null}
+                  onClick={() => setConfirmReset(true)}
+                >
+                  Reset Clean
+                </button>
+              )}
             </>
           ) : (
             <button
@@ -233,19 +278,19 @@ export function App() {
               disabled={seedBusy !== null || loading}
               onClick={() => handleSeedDemo(false)}
             >
-              {seedBusy ?? 'Seed Synthetic Lab Cohort'}
+              {seedBusy ?? 'Load practice data'}
             </button>
           )}
         </div>
       </header>
 
       {bannerError && (
-        <div className="lv-alert lv-alert-danger" style={{ marginBottom: '12px' }}>
+        <div className="lv-alert lv-alert-danger" style={{ marginBottom: '14px' }}>
           <strong>Attention:</strong> {bannerError}
         </div>
       )}
       {bannerInfo && (
-        <div className="lv-alert lv-alert-ok" style={{ marginBottom: '12px' }}>
+        <div className="lv-alert lv-alert-ok" style={{ marginBottom: '14px' }}>
           {bannerInfo}
         </div>
       )}
@@ -266,10 +311,13 @@ export function App() {
                 Start with a safe practice dataset. It contains fictional laboratory results, so you can explore the workflow without entering patient information.
               </p>
             </div>
-            <StatusBadge status="ACTIVE" label="Schema Ready" />
+            <StatusBadge
+              status="ACTIVE"
+              label={health?.schemaReady ? `Schema ${health.schemaVersion} Ready` : 'Schema Ready'}
+            />
           </div>
 
-          <div className="lv-alert" style={{ marginBottom: '14px' }}>
+          <div className="lv-alert" style={{ marginBottom: '16px' }}>
             <strong>What you can explore in the demo:</strong>
             <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
               <li>7 multi-department assays (HbA1c, HGB, GLU, K, NA, AST, INR) + Ward POCT-ICU-04</li>
@@ -290,7 +338,117 @@ export function App() {
         </div>
       ) : (
         <>
-          {/* Main Horizontal 5-Tab Strip */}
+          {/* Live Operational "Needs Attention" Triage Strip */}
+          <section
+            className={`lv-attention-bar ${
+              totalAttentionItems === 0
+                ? 'is-clear'
+                : hasCriticalHold
+                  ? 'is-critical'
+                  : ''
+            }`}
+            aria-label="Operational attention summary"
+          >
+            <div className="lv-attention-lead">
+              <StatusBadge
+                status={
+                  totalAttentionItems === 0
+                    ? 'IN_CONTROL'
+                    : hasCriticalHold
+                      ? 'OUT_OF_CONTROL'
+                      : 'WARNING'
+                }
+                label={
+                  totalAttentionItems === 0
+                    ? 'All Clear'
+                    : `${totalAttentionItems} Action${totalAttentionItems === 1 ? '' : 's'} Needed`
+                }
+              />
+              <div>
+                <div className="lv-attention-title">
+                  {totalAttentionItems === 0
+                    ? 'All monitored assays, reagent lots, CAPA gates, and competencies are in control.'
+                    : 'Active laboratory quality holds requiring review'}
+                </div>
+                <div className="lv-attention-sub">
+                  {totalAttentionItems === 0
+                    ? 'Audit chain verified and ready for routine daily testing.'
+                    : 'Select any item below to jump straight to the required troubleshooting or release-gate action.'}
+                </div>
+              </div>
+            </div>
+
+            {totalAttentionItems > 0 && (
+              <div className="lv-attention-chips">
+                {lockedAssays.length > 0 && (
+                  <button
+                    type="button"
+                    className="lv-attention-chip is-danger"
+                    onClick={() => {
+                      setSelectedAssayCode(lockedAssays[0].code);
+                      setActiveTab('overview');
+                    }}
+                  >
+                    <span>
+                      {lockedAssays.length} Assay{lockedAssays.length === 1 ? '' : 's'} on Hold
+                    </span>
+                    <span className="lv-mono">({lockedAssays[0].code})</span>
+                  </button>
+                )}
+
+                {openCapas.length > 0 && (
+                  <button
+                    type="button"
+                    className="lv-attention-chip is-danger"
+                    onClick={() => navigateToCapa(openCapas[0].jiraIssueKey)}
+                  >
+                    <span>
+                      {openCapas.length} Open Investigation{openCapas.length === 1 ? '' : 's'}
+                    </span>
+                    <span className="lv-mono">({openCapas[0].jiraIssueKey})</span>
+                  </button>
+                )}
+
+                {quarantinedLots.length > 0 && (
+                  <button
+                    type="button"
+                    className="lv-attention-chip is-warn"
+                    onClick={() => setActiveTab('lots')}
+                  >
+                    <span>
+                      {quarantinedLots.length} Quarantined Lot{quarantinedLots.length === 1 ? '' : 's'}
+                    </span>
+                  </button>
+                )}
+
+                {overdueComps.length > 0 && (
+                  <button
+                    type="button"
+                    className="lv-attention-chip is-warn"
+                    onClick={() => setActiveTab('readiness')}
+                  >
+                    <span>
+                      {overdueComps.length} Overdue Competenc{overdueComps.length === 1 ? 'y' : 'ies'}
+                    </span>
+                  </button>
+                )}
+
+                {activeExcursions.length > 0 && (
+                  <button
+                    type="button"
+                    className="lv-attention-chip is-warn"
+                    onClick={() => setActiveTab('readiness')}
+                  >
+                    <span>
+                      {activeExcursions.length} Cold-Chain Excursion{activeExcursions.length === 1 ? '' : 's'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Main Horizontal 5-Tab Segmented Navigation */}
           <nav className="lv-tabs" role="tablist" aria-label="LabVigil sections">
             <button
               type="button"
@@ -312,7 +470,7 @@ export function App() {
             >
               <span>Reagent lots</span>
               <span className="lv-badge lv-mono">
-                {snapshot.reagentLots.filter((l) => l.status.includes('QUARANTINED')).length} Holds
+                {quarantinedLots.length} Holds
               </span>
             </button>
 
@@ -340,7 +498,7 @@ export function App() {
             >
               <span>Lab readiness</span>
               <span className="lv-badge lv-mono">
-                {snapshot.staffEvaluations.filter((e) => e.authStatus === 'OVERDUE_HOLD').length} Hold
+                {overdueComps.length} Hold
               </span>
             </button>
 

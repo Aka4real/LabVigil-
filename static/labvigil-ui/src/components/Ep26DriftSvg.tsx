@@ -68,21 +68,21 @@ export function Ep26DriftSvg({ assayCode, ep26Exempt, teaPct, lots }: Ep26DriftS
           aria-label={`${assayCode} EP26 reagent lot drift chart`}
         >
           {/* Baseline */}
-          <line x1={padL} y1={baselineY} x2={padL + plotW} y2={baselineY} stroke="#D1D5DB" strokeWidth="1" />
+          <line x1={padL} y1={baselineY} x2={padL + plotW} y2={baselineY} stroke="#C8D5CE" strokeWidth="1" />
 
           {/* Rejection Limit (RL) */}
-          <line x1={padL} y1={rlY} x2={padL + plotW} y2={rlY} stroke="#D97706" strokeWidth="1.2" strokeDasharray="4 4" />
-          <text x={padL - 6} y={rlY + 3.5} textAnchor="end" fontSize="9.5" fontFamily="ui-monospace, monospace" fill="#B45309">
+          <line x1={padL} y1={rlY} x2={padL + plotW} y2={rlY} stroke="#C7821A" strokeWidth="1.2" strokeDasharray="4 4" />
+          <text x={padL - 6} y={rlY + 3.5} textAnchor="end" fontSize="9.5" fontFamily="ui-monospace, monospace" fill="#986018">
             RL {rlPct.toFixed(2)}%
           </text>
 
           {/* Critical Difference (CD) */}
-          <line x1={padL} y1={cdY} x2={padL + plotW} y2={cdY} stroke="#DC2626" strokeWidth="1.3" strokeDasharray="5 3" />
-          <text x={padL - 6} y={cdY + 3.5} textAnchor="end" fontSize="9.5" fontFamily="ui-monospace, monospace" fill="#B91C1C" fontWeight="700">
+          <line x1={padL} y1={cdY} x2={padL + plotW} y2={cdY} stroke="#C04242" strokeWidth="1.3" strokeDasharray="5 3" />
+          <text x={padL - 6} y={cdY + 3.5} textAnchor="end" fontSize="9.5" fontFamily="ui-monospace, monospace" fill="#A63838" fontWeight="700">
             CD {cdPct.toFixed(2)}%
           </text>
 
-          <text x={padL - 6} y={baselineY + 3.5} textAnchor="end" fontSize="9.5" fontFamily="ui-monospace, monospace" fill="#71717A">
+          <text x={padL - 6} y={baselineY + 3.5} textAnchor="end" fontSize="9.5" fontFamily="ui-monospace, monospace" fill="#687A72">
             0.0%
           </text>
 
@@ -108,8 +108,8 @@ export function Ep26DriftSvg({ assayCode, ep26Exempt, teaPct, lots }: Ep26DriftS
                   y={pairY}
                   width="20"
                   height={pairH}
-                  rx="2"
-                  fill={pairFail ? '#DC2626' : '#0D9488'}
+                  rx="3"
+                  fill={pairFail ? '#C04242' : '#176B52'}
                 />
                 <text
                   x={centerX - 14}
@@ -117,7 +117,7 @@ export function Ep26DriftSvg({ assayCode, ep26Exempt, teaPct, lots }: Ep26DriftS
                   textAnchor="middle"
                   fontSize="9.5"
                   fontFamily="ui-monospace, monospace"
-                  fill={pairFail ? '#B91C1C' : '#0F766E'}
+                  fill={pairFail ? '#A63838' : '#176B52'}
                   fontWeight="600"
                 >
                   {lot.pairwiseBiasPct >= 0 ? `+${lot.pairwiseBiasPct.toFixed(2)}%` : `${lot.pairwiseBiasPct.toFixed(2)}%`}
@@ -129,8 +129,8 @@ export function Ep26DriftSvg({ assayCode, ep26Exempt, teaPct, lots }: Ep26DriftS
                   y={cumY}
                   width="20"
                   height={cumH}
-                  rx="2"
-                  fill={cumFail ? '#B91C1C' : '#334155'}
+                  rx="3"
+                  fill={cumFail ? '#A63838' : '#2C434E'}
                 />
                 <text
                   x={centerX + 14}
@@ -138,7 +138,7 @@ export function Ep26DriftSvg({ assayCode, ep26Exempt, teaPct, lots }: Ep26DriftS
                   textAnchor="middle"
                   fontSize="9.5"
                   fontFamily="ui-monospace, monospace"
-                  fill={cumFail ? '#B91C1C' : '#334155'}
+                  fill={cumFail ? '#A63838' : '#2C434E'}
                   fontWeight={cumFail ? '700' : '600'}
                 >
                   {lot.cumulativeDriftPct >= 0 ? `+${lot.cumulativeDriftPct.toFixed(2)}%` : `${lot.cumulativeDriftPct.toFixed(2)}%`}
@@ -150,7 +150,7 @@ export function Ep26DriftSvg({ assayCode, ep26Exempt, teaPct, lots }: Ep26DriftS
                   textAnchor="middle"
                   fontSize="10"
                   fontFamily="ui-monospace, monospace"
-                  fill="#18181B"
+                  fill="#172923"
                   fontWeight="600"
                 >
                   {lot.lotNumber}
@@ -160,7 +160,7 @@ export function Ep26DriftSvg({ assayCode, ep26Exempt, teaPct, lots }: Ep26DriftS
                   y={height - 7}
                   textAnchor="middle"
                   fontSize="9"
-                  fill={lot.status.includes('QUARANTINED') ? '#B91C1C' : '#71717A'}
+                  fill={lot.status.includes('QUARANTINED') ? '#A63838' : '#687A72'}
                 >
                   {lot.status.replace(/_/g, ' ')}
                 </text>
@@ -170,12 +170,12 @@ export function Ep26DriftSvg({ assayCode, ep26Exempt, teaPct, lots }: Ep26DriftS
 
           {/* Legend */}
           <g transform={`translate(${padL}, 12)`}>
-            <rect x="0" y="-4" width="10" height="8" rx="1.5" fill="#0D9488" />
-            <text x="14" y="3.5" fontSize="10" fill="#52525B">
+            <rect x="0" y="-4" width="10" height="8" rx="2" fill="#176B52" />
+            <text x="14" y="3.5" fontSize="10" fill="#52645C">
               Pairwise Bias vs Prev Lot
             </text>
-            <rect x="155" y="-4" width="10" height="8" rx="1.5" fill="#334155" />
-            <text x="169" y="3.5" fontSize="10" fill="#52525B">
+            <rect x="155" y="-4" width="10" height="8" rx="2" fill="#2C434E" />
+            <text x="169" y="3.5" fontSize="10" fill="#52645C">
               Cumulative Drift vs Lot #1 (Red if &gt; CD)
             </text>
           </g>

@@ -20,10 +20,10 @@ const PACK_LABELS: Record<QualityGoalPackId, string> = {
 };
 
 function sigmaBarColor(sigma: number): string {
-  if (sigma >= 6) return '#0F766E';
-  if (sigma >= 4) return '#0D9488';
-  if (sigma >= 3) return '#D97706';
-  return '#DC2626';
+  if (sigma >= 6) return '#176B52';
+  if (sigma >= 4) return '#27876A';
+  if (sigma >= 3) return '#C7821A';
+  return '#C04242';
 }
 
 function qgiLabel(diagnosis: SigmaEvaluationResult['qgiDiagnosis']): string {
@@ -139,7 +139,7 @@ export function SigmaMatrixSvg({
                   y1={padT - 4}
                   x2={x}
                   y2={height - padB}
-                  stroke={tier === 3 ? '#FECACA' : '#E5E7EB'}
+                  stroke={tier === 3 ? '#EDC7C3' : '#DFE7E3'}
                   strokeWidth="1"
                   strokeDasharray="3 3"
                 />
@@ -149,7 +149,7 @@ export function SigmaMatrixSvg({
                   textAnchor="middle"
                   fontSize="9.5"
                   fontFamily="ui-monospace, monospace"
-                  fill="#71717A"
+                  fill="#687A72"
                 >
                   {tier}σ
                 </text>
@@ -173,8 +173,8 @@ export function SigmaMatrixSvg({
                     y={y + 1}
                     width={width - 4}
                     height={rowH - 2}
-                    rx="4"
-                    fill="#F0FDFA"
+                    rx="5"
+                    fill="#EAF4EF"
                   />
                 )}
                 <text
@@ -184,7 +184,7 @@ export function SigmaMatrixSvg({
                   fontSize="10.5"
                   fontFamily="ui-monospace, monospace"
                   fontWeight={isSelected ? 700 : 500}
-                  fill="#18181B"
+                  fill="#172923"
                 >
                   {assay.code}
                 </text>
@@ -193,15 +193,15 @@ export function SigmaMatrixSvg({
                   y={y + 6}
                   width={plotW}
                   height={12}
-                  rx="3"
-                  fill="#F4F3EF"
+                  rx="4"
+                  fill="#F0F4F2"
                 />
                 <rect
                   x={padL}
                   y={y + 6}
                   width={barW}
                   height={12}
-                  rx="3"
+                  rx="4"
                   fill={sigmaBarColor(sigmaVal)}
                 />
                 <text
@@ -210,7 +210,7 @@ export function SigmaMatrixSvg({
                   fontSize="10.5"
                   fontFamily="ui-monospace, monospace"
                   fontWeight={600}
-                  fill="#18181B"
+                  fill="#172923"
                 >
                   {sigmaVal.toFixed(2)}σ{evalRec?.qgi !== null && evalRec?.qgi !== undefined ? ` (${evalRec.qgi.toFixed(1)})` : ''}
                 </text>
