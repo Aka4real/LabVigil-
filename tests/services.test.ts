@@ -335,14 +335,14 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
   });
 
   describe('Teamwork Graph client (src/services/twgClient.ts)', () => {
-    it('queries atlassianTeamsBySpace with labvigil_spaceTeams operationName and asUser() context', async () => {
+    it('queries atlassianTeamsBySpace with labvigil_spaceTeams operationName and interactive api.asUser() without offline impersonation args', async () => {
       const res = await getSpaceTeamOwnership({ projectKey: 'LAB', accountId: 'acc-judge' });
       expect(res.source).toBe('TEAMWORK_GRAPH');
       expect(res.teams).toHaveLength(1);
       expect(res.teams[0]!.displayName).toBe('Clinical Pathology QA Team');
       expect(res.spaceAri).toBe('ari:cloud:jira:cloud-1234:project/10000');
       expect(twgCalls[0]).toMatchObject({
-        authMode: 'asUser(acc-judge)',
+        authMode: 'asUser',
         operationName: 'labvigil_spaceTeams',
       });
     });
@@ -378,7 +378,7 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
       expect(pack.retention.retainUntilDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     });
 
-    it('publishes live Confluence page when available and degrades seamlessly to Markdown/JSON fallback when Confluence returns 403', async () => {
+    it('publishes live Confluence page via interactive api.asUser(), logs audit entry, survives post-publish Evidence Pack re-generation, and degrades cleanly on 403', async () => {
       const capa = (await getCapaByJiraKey('LAB-101'))!;
       const assay = await getAssayByCode('HBA1C');
       const specimens = await listLookbackSpecimensByCapaId(capa.id);
@@ -391,10 +391,26 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
       expect(live.published).toBe(true);
       expect(live.fallbackUsed).toBe(false);
       expect(live.pageUrl).toContain('/spaces/LAB/pages/998877');
+      expect(confluenceCalls.every((c) => c.authMode === 'asUser')).toBe(true);
+
+      // Verify CONFLUENCE_EVIDENCE_PUBLISHED was actually persisted into the SHA-256 audit ledger
+      const updatedAudit = await listAuditLedger();
+      expect(updatedAudit.some((e) => e.eventType === 'CONFLUENCE_EVIDENCE_PUBLISHED')).toBe(true);
+
+      // Verify re-building the Evidence Pack after confluencePageUrl is stored does NOT trip SH_14_WEB_URL
+      const updatedCapa = (await getCapaByJiraKey('LAB-101'))!;
+      expect(updatedCapa.confluencePageUrl).toBe('https://demo.atlassian.net/wiki/spaces/LAB/pages/998877');
+      const rebuiltPack = buildCapaEvidencePack({
+        capa: updatedCapa,
+        assay,
+        lookbackSpecimens: specimens,
+        auditEntries: updatedAudit,
+      });
+      expect(rebuiltPack.auditChain.status).toBe('CHAIN_INTACT');
 
       confluenceMode = 'FORBIDDEN';
       const fallback = await publishCapaEvidencePage(
-        { capa, assay, lookbackSpecimens: specimens, auditEntries },
+        { capa: updatedCapa, assay, lookbackSpecimens: specimens, auditEntries: updatedAudit },
         { authMode: 'asUser', userAccountId: 'acc-judge' },
       );
       expect(fallback.published).toBe(false);

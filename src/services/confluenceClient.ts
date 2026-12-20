@@ -31,11 +31,11 @@ export interface PublishEvidenceResult {
   readonly pack: CapaEvidencePack;
 }
 
-function getConfluenceRequester(authMode: ConfluenceAuthMode = 'asUser', userAccountId?: string) {
+function getConfluenceRequester(authMode: ConfluenceAuthMode = 'asUser') {
   if (authMode === 'asApp') {
     return api.asApp();
   }
-  return userAccountId ? api.asUser(userAccountId) : api.asUser();
+  return api.asUser();
 }
 
 /**
@@ -46,7 +46,7 @@ export async function listConfluenceSpaces(
   options: { authMode?: ConfluenceAuthMode; userAccountId?: string } = {},
 ): Promise<{ available: boolean; spaces: ConfluenceSpaceSummary[]; error?: string }> {
   try {
-    const client = getConfluenceRequester(options.authMode ?? 'asUser', options.userAccountId);
+    const client = getConfluenceRequester(options.authMode ?? 'asUser');
     const response = await client.requestConfluence(
       route`/wiki/api/v2/spaces?limit=25&status=current`,
       {
@@ -162,7 +162,7 @@ export async function publishCapaEvidencePage(
       };
     }
 
-    const client = getConfluenceRequester(authMode, options.userAccountId);
+    const client = getConfluenceRequester(authMode);
     const createRes = await client.requestConfluence(route`/wiki/api/v2/pages`, {
       method: 'POST',
       headers: {
@@ -216,7 +216,7 @@ export async function publishCapaEvidencePage(
       entityRef: input.capa.jiraIssueKey,
       payload: {
         pageId,
-        pageUrl,
+        pagePath: webui || null,
         spaceKey: selectedSpace.key,
         retentionUntil: pack.retention.retainUntilDate,
         auditChainStatus: pack.auditChain.status,

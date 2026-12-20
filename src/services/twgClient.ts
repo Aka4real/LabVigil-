@@ -76,7 +76,6 @@ function extractCloudIdFromContext(): string | null {
 
 async function fetchJiraProjectAndCapaOwners(
   projectKey?: string,
-  accountId?: string,
 ): Promise<{
   projectKey: string | null;
   projectId: string | null;
@@ -89,7 +88,7 @@ async function fetchJiraProjectAndCapaOwners(
   const activeCapaIssueKeys: string[] = [];
 
   try {
-    const client = accountId ? api.asUser(accountId) : api.asApp();
+    const client = api.asApp();
 
     if (resolvedKey) {
       const projRes = await client.requestJira(
@@ -203,7 +202,7 @@ async function fetchJiraProjectAndCapaOwners(
 export async function getSpaceTeamOwnership(
   options: SpaceOwnershipOptions = {},
 ): Promise<SpaceOwnershipResult> {
-  const jiraContext = await fetchJiraProjectAndCapaOwners(options.projectKey, options.accountId);
+  const jiraContext = await fetchJiraProjectAndCapaOwners(options.projectKey);
   const cloudId = options.cloudId ?? extractCloudIdFromContext();
   const spaceAri =
     cloudId && jiraContext.projectId
@@ -237,8 +236,8 @@ export async function getSpaceTeamOwnership(
   }
 
   try {
-    // Teamwork Graph API requires user context (`api.asUser()`)
-    const userClient = options.accountId ? api.asUser(options.accountId) : api.asUser();
+    // Teamwork Graph API requires interactive user context (`api.asUser()`, no impersonation arg)
+    const userClient = api.asUser();
     const res = await userClient.requestTeamworkGraph(
       TWG_SPACE_TEAMS_QUERY,
       { spaceAri },

@@ -104,10 +104,12 @@ export function buildCapaEvidencePack(input: BuildEvidencePackInput): CapaEviden
   const auditChain = verifyAuditChain(input.auditEntries);
   const title = `LabVigil CAPA Evidence Report — ${input.capa.jiraIssueKey} (${assayCode})`;
 
+  const { confluencePageUrl: _systemConfluenceUrl, ...capaPhiCheckFields } = input.capa;
+
   assertNoPhi(
     {
       title,
-      capa: input.capa,
+      capa: capaPhiCheckFields,
       specimens: input.lookbackSpecimens,
       triggeringRun: input.triggeringRun ?? null,
       recoveryRun: input.recoveryRun ?? null,

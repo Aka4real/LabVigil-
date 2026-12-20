@@ -1,7 +1,6 @@
 import { verifyAuditChain } from '../engine/auditChain';
 import { CapaSourceType, evaluateCapaGate } from '../engine/capaGate';
 import {
-  evaluatePoctComparability,
   evaluateRollingPtStreak,
   NEWLY_REGULATED_CLIA_2025_ANALYTES,
   REMOVED_CLIA_2025_ANALYTES,
@@ -31,6 +30,7 @@ import {
 } from '../storage/repo';
 import {
   compareAssayGoalPacks,
+  computeLivePoctComparability,
   createLinkedCapaWorkflow,
   logCorrectiveActionWorkflow,
 } from './qcWorkflow';
@@ -306,18 +306,20 @@ export async function handleRovoAction(
           evaluateRollingPtStreak(code, evs),
         );
 
-        const poctComparability = includePoct
-          ? evaluatePoctComparability({
-              deviceId: 'POCT-ICU-04',
-              assayCode: 'GLU',
-              maxAllowableDiffPct: 10.0,
-              pairedComparisons: [
-                { accessionToken: 'POCT-CMP-01', poctValue: 92, centralLabValue: 90 },
-                { accessionToken: 'POCT-CMP-02', poctValue: 184, centralLabValue: 179 },
-                { accessionToken: 'POCT-CMP-03', poctValue: 248, centralLabValue: 241 },
-              ],
-            })
-          : null;
+        let poctComparability = null;
+        if (includePoct) {
+          const poctAssay = assays.find((a) => a.isPoct) ?? null;
+          const centralGlu = assays.find((a) => a.code === 'GLU') ?? null;
+          const [poctRuns, gluRuns] = await Promise.all([
+            poctAssay ? listQcRunsByAssay(poctAssay.id, 15) : Promise.resolve([]),
+            centralGlu ? listQcRunsByAssay(centralGlu.id, 15) : Promise.resolve([]),
+          ]);
+          poctComparability = computeLivePoctComparability(
+            poctRuns,
+            gluRuns,
+            poctAssay?.code ?? 'POCT-ICU-04',
+          );
+        }
 
         return {
           ok: true,
