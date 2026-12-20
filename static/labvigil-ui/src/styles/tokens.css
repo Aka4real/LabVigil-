@@ -612,3 +612,64 @@ body {
     padding: 12px;
   }
 }
+
+
+/* LabVigil refreshed visual system: calm, clinical, readable and responsive. */
+:root {
+  --lv-canvas:#f5f7f6; --lv-surface:#fff; --lv-surface-subtle:#f0f4f2;
+  --lv-surface-hover:#f7faf8; --lv-border:#dfe7e3; --lv-border-strong:#c8d5ce;
+  --lv-text-primary:#172923; --lv-text-secondary:#52645c; --lv-text-muted:#718078;
+  --lv-accent:#176b52; --lv-accent-hover:#10543f; --lv-accent-soft:#eaf4ef;
+  --lv-accent-border:#bfd9ca; --lv-ok:#18734f; --lv-ok-bg:#edf7f0; --lv-ok-border:#c8e4d0;
+  --lv-warn:#986018; --lv-warn-bg:#fff7e9; --lv-warn-border:#f0d9ad;
+  --lv-danger:#a63838; --lv-danger-bg:#fff0ef; --lv-danger-border:#edc7c3;
+  --lv-neutral-bg:#f1f4f2; --lv-neutral-border:#dfe7e3;
+  --lv-radius-sm:7px; --lv-radius-md:10px; --lv-radius-lg:14px;
+}
+html,body{min-width:320px;font-size:14px;line-height:1.6;background:var(--lv-canvas);color:var(--lv-text-primary)}
+button,input,select,textarea{font:inherit}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid rgba(23,107,82,.24);outline-offset:2px}
+.lv-shell{width:min(100%,1480px);padding:24px clamp(14px,2.6vw,36px) 48px}
+.lv-topbar{align-items:flex-start;padding:4px 0 20px;margin-bottom:20px;border-bottom:1px solid var(--lv-border)}
+.lv-brand{gap:5px;min-width:0}.lv-brand-title{font-size:23px;letter-spacing:-.035em;font-weight:750}
+.lv-brand-sub{max-width:760px;font-size:13px;line-height:1.55;color:var(--lv-text-secondary)}
+.lv-actions-row{gap:9px}.lv-badge{padding:3px 9px;font-size:11px;font-weight:650}
+.lv-tabs{display:flex;flex-wrap:nowrap;gap:5px;overflow-x:auto;padding:5px;margin:0 0 22px;border:1px solid var(--lv-border);border-radius:12px;background:#edf2ef;scrollbar-width:thin}
+.lv-tab{flex:0 0 auto;min-height:42px;padding:9px 14px;margin:0;border:1px solid transparent;border-radius:8px;font-size:13px;font-weight:600}
+.lv-tab.is-active{background:#fff;border-color:var(--lv-border);color:var(--lv-accent);box-shadow:0 1px 3px rgba(23,41,35,.06)}
+.lv-card{padding:clamp(15px,2vw,22px);border-color:var(--lv-border);border-radius:14px;box-shadow:0 2px 8px rgba(24,48,38,.035)}
+.lv-card-title{font-size:16px;letter-spacing:-.015em}.lv-card-subtitle{font-size:13px;line-height:1.55;color:var(--lv-text-secondary)}.lv-card-header{margin-bottom:16px}
+.lv-grid-metrics{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px;margin-bottom:18px}
+.lv-metric-tile{padding:15px 16px;border-radius:12px;background:#fff}
+.lv-metric-label{font-size:11px;letter-spacing:.055em;color:var(--lv-text-muted)}
+.lv-metric-value{font-size:26px;letter-spacing:-.035em}.lv-metric-note{font-size:12px;line-height:1.45;color:var(--lv-text-secondary)}
+.lv-grid-2col{gap:18px}.lv-grid-equal{grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:18px}.lv-stack{gap:16px}
+.lv-btn{min-height:38px;padding:8px 13px;border-radius:9px;font-size:13px;font-weight:650}
+.lv-btn-sm{min-height:33px;padding:6px 10px;font-size:12px}
+.lv-input,.lv-select,.lv-textarea{min-height:40px;padding:9px 11px;border-radius:9px;font-size:14px}
+.lv-textarea{min-height:92px}.lv-label{font-size:12px}
+.lv-assay-strip{gap:8px}.lv-assay-pill{min-height:39px;padding:8px 12px;border-radius:9px;font-size:13px}
+.lv-assay-pill.is-selected{box-shadow:inset 0 0 0 1px var(--lv-accent)}
+.lv-alert{padding:13px 15px;border-radius:10px;font-size:13px;line-height:1.55}
+.lv-table-wrap{border-radius:10px}.lv-table{font-size:13px}
+.lv-table th{padding:10px 12px;font-size:11px;letter-spacing:.035em;text-transform:uppercase}
+.lv-table td{padding:11px 12px;line-height:1.45}
+.lv-svg-wrap{padding:12px;border-radius:10px}
+.lv-modal{border-radius:16px;padding:clamp(16px,3vw,26px)}
+@media(max-width:760px){
+ .lv-shell{padding:14px 12px 32px}.lv-topbar{gap:14px}.lv-brand-title{font-size:21px}
+ .lv-brand-sub{font-size:12px}.lv-actions-row{width:100%}
+ .lv-tabs{margin-left:-2px;margin-right:-2px}.lv-tab{min-height:40px;padding:8px 11px;font-size:12px}
+ .lv-grid-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+ .lv-metric-tile{padding:12px}.lv-metric-value{font-size:23px}
+ .lv-grid-equal{grid-template-columns:minmax(0,1fr)}.lv-card{padding:14px}
+ .lv-table{min-width:620px}.lv-modal-backdrop{align-items:flex-end;padding:8px}
+ .lv-modal{max-height:92dvh;border-radius:16px 16px 10px 10px}
+}
+@media(max-width:420px){
+ .lv-grid-metrics{grid-template-columns:minmax(0,1fr)}
+ .lv-actions-row{gap:7px}.lv-actions-row .lv-btn{width:100%}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{scroll-behavior:auto!important;transition-duration:.01ms!important}
+}
