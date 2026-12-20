@@ -293,7 +293,7 @@ vi.mock('@forge/api', () => {
 });
 
 import { PHI_GUARD_BLOCKED_CODE } from '../src/engine/types';
-import { rovoActionRouter, uiResolver, workflowGateHandler } from '../src/index';
+import { lifecycleHandler, rovoActionRouter, uiResolver, workflowGateHandler } from '../src/index';
 import { publishCapaEvidencePage } from '../src/services/confluenceClient';
 import { buildCapaEvidencePack } from '../src/services/evidencePack';
 import {
@@ -815,6 +815,30 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
       });
       expect(badTrainSeq.evaluation.trainingPrecedesTesting).toBe(false);
       expect(badTrainSeq.evaluation.authStatus).toBe('OVERDUE_HOLD');
+    });
+
+    it('records Zero-PHI SHA-256 audit entries on avi:jira:updated:issue only for linked LabVigil CAPA tickets', async () => {
+      const nonCapa = await lifecycleHandler({
+        eventType: 'avi:jira:updated:issue',
+        issue: { key: 'OTHER-999', fields: { status: { name: 'In Progress' } } },
+        atlassianId: 'acc-user',
+        changelog: { items: [{ field: 'status' }] },
+      });
+      expect(nonCapa.status).toBe('ISSUE_EVENT_IGNORED_NON_CAPA');
+
+      const capaUpdate = await lifecycleHandler({
+        eventType: 'avi:jira:updated:issue',
+        issue: { key: 'LAB-101', fields: { status: { name: 'In Review' } } },
+        atlassianId: 'acc-sup',
+        changelog: { items: [{ field: 'status' }, { field: 'assignee' }] },
+      });
+      expect(capaUpdate.status).toBe('CAPA_ISSUE_AUDIT_RECORDED');
+
+      const ledger = await listAuditLedger();
+      const recorded = ledger.find((e) => e.eventType === 'JIRA_CAPA_ISSUE_UPDATED');
+      expect(recorded).toBeTruthy();
+      expect(recorded!.entityRef).toBe('LAB-101');
+      expect(recorded!.payloadJson).toContain('In Review');
     });
   });
 });

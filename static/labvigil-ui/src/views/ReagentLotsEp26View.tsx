@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   quarantineReagentLot,
   ResolverInvokeError,
@@ -48,14 +48,40 @@ export function ReagentLotsEp26View({
     [snapshot.reagentLots, assay.id],
   );
   const studies = snapshot.ltlvStudiesByAssay[assay.code] ?? [];
+  const limitVersions = snapshot.limitVersionsByAssay[assay.code] ?? [];
 
-  const [candidateLotNumber, setCandidateLotNumber] = useState('LOT-HBA1C-05-CAND');
-  const [supplier, setSupplier] = useState('Bio-Rad Reference Reagents');
+  const [candidateLotNumber, setCandidateLotNumber] = useState(
+    `LOT-${assay.code}-${String(assayLots.length + 1).padStart(2, '0')}-CAND`,
+  );
+  const [supplier, setSupplier] = useState(
+    assayLots[assayLots.length - 1]?.supplier ?? 'Reference Reagents',
+  );
   const [pairs, setPairs] = useState<PairDraft[]>([
     { accessionToken: 'EP26-EVAL-01', oldValue: '6.00', newValue: '6.03' },
     { accessionToken: 'EP26-EVAL-02', oldValue: '7.50', newValue: '7.54' },
     { accessionToken: 'EP26-EVAL-03', oldValue: '9.20', newValue: '9.24' },
   ]);
+
+  useEffect(() => {
+    const nextLotNum = `LOT-${assay.code}-${String(assayLots.length + 1).padStart(2, '0')}-CAND`;
+    const latestLot = assayLots[assayLots.length - 1];
+    setCandidateLotNumber(nextLotNum);
+    if (latestLot?.supplier) {
+      setSupplier(latestLot.supplier);
+    }
+    const l1 = limitVersions.find((v) => v.levelNo === 1 && !v.effectiveTo) ?? limitVersions[0];
+    const l2 = limitVersions.find((v) => v.levelNo === 2 && !v.effectiveTo) ?? limitVersions[1] ?? l1;
+    if (l1 && l2) {
+      const low = l1.targetMean;
+      const high = l2.targetMean;
+      const mid = (low + high) / 2;
+      setPairs([
+        { accessionToken: `EP26-${assay.code}-01`, oldValue: low.toFixed(2), newValue: (low * 1.005).toFixed(2) },
+        { accessionToken: `EP26-${assay.code}-02`, oldValue: mid.toFixed(2), newValue: (mid * 1.005).toFixed(2) },
+        { accessionToken: `EP26-${assay.code}-03`, oldValue: high.toFixed(2), newValue: (high * 1.005).toFixed(2) },
+      ]);
+    }
+  }, [assay.code, assayLots.length]);
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);

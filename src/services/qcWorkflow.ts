@@ -519,7 +519,7 @@ export async function submitQcRunWorkflow(
       triggeringRunId: runId,
       bracketStartTs: bracket.bracketStartTs,
       bracketEndTs: bracket.bracketEndTs,
-      aggregateSpecimenCount: assay.code === 'HBA1C' ? 18 : 0,
+      aggregateSpecimenCount: 0,
       contributingClues: [
         ...contributingClues,
         `Westgard rules triggered on Run #${nextRunSeq}: ${evaluation.rejections.map((r) => r.rule).join(', ')} (${evaluation.errorClass ?? 'UNKNOWN'} error).`,
@@ -1061,7 +1061,9 @@ export async function verifyCandidateReagentLotWorkflow(params: {
     storageUnitId: params.storageUnitId?.trim() || currentLot.storageUnitId,
     introducedAt: nowIso,
     retiredAt: null,
-    expiryDate: params.expiryDate || '2027-12-31',
+    expiryDate:
+      params.expiryDate ||
+      new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
     status: evalRes.recommendedLotStatus,
     pairwiseBiasPct: evalRes.meanPairwiseBiasPct,
     cumulativeDriftPct: evalRes.cumulativeDriftPct,

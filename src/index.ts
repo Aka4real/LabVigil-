@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Resolver from '@forge/resolver';
 import { AsyncEvent, InvocationError, InvocationErrorCode, Queue } from '@forge/events';
 import { verifyAuditChain } from './engine/auditChain';
@@ -25,6 +26,7 @@ import {
   SCHEMA_VERSION,
 } from './storage/migrations';
 import {
+  appendAuditEntry,
   getAssayById,
   getCapaByJiraKey,
   listAuditLedger,
@@ -807,14 +809,51 @@ export async function workflowGateHandler(
  * Lifecycle & hourly schema watchdog handler (`lifecycle-fn`).
  */
 export async function lifecycleHandler(
-  event: { eventType?: string; triggerKey?: string; context?: { moduleKey?: string } },
+  event: {
+    eventType?: string;
+    triggerKey?: string;
+    context?: { moduleKey?: string };
+    issue?: {
+      key?: string;
+      fields?: { status?: { name?: string } };
+    };
+    atlassianId?: string;
+    changelog?: {
+      items?: Array<{ field?: string }>;
+    };
+  },
   context?: { moduleKey?: string },
 ): Promise<{ status: string; queuedJobId?: string }> {
   const eventType = event?.eventType ?? '';
   const moduleKey = event?.context?.moduleKey ?? context?.moduleKey ?? '';
 
   if (eventType === 'avi:jira:updated:issue') {
-    return { status: 'ISSUE_EVENT_RECORDED' };
+    const issueKey = event?.issue?.key?.trim();
+    if (!issueKey || !(await isSchemaReady())) {
+      return { status: 'ISSUE_EVENT_IGNORED' };
+    }
+    const capa = await getCapaByJiraKey(issueKey);
+    if (!capa) {
+      return { status: 'ISSUE_EVENT_IGNORED_NON_CAPA' };
+    }
+    const changedFields = (event?.changelog?.items ?? [])
+      .map((item) => item?.field)
+      .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      .slice(0, 12);
+    const statusName = event?.issue?.fields?.status?.name ?? null;
+    await appendAuditEntry({
+      eventId: randomUUID(),
+      actorAccountId: event?.atlassianId ?? 'jira-issue-trigger',
+      eventType: 'JIRA_CAPA_ISSUE_UPDATED',
+      entityRef: capa.jiraIssueKey,
+      payload: {
+        jiraIssueKey: capa.jiraIssueKey,
+        statusName,
+        changedFields,
+        gateReady: capa.gateReady,
+      },
+    }).catch(() => undefined);
+    return { status: 'CAPA_ISSUE_AUDIT_RECORDED' };
   }
 
   const isInstallOrUpgrade =

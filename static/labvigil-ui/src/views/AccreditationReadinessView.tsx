@@ -33,11 +33,13 @@ export function AccreditationReadinessView({
   const [showRulebook, setShowRulebook] = useState(false);
   const [rulebookTab, setRulebookTab] = useState<RulebookTab>('NEWLY_REGULATED');
 
+  const todayIso = new Date().toISOString().slice(0, 10);
+
   // PT Event Form state
   const [ptAssayCode, setPtAssayCode] = useState('HBA1C');
   const [ptProvider, setPtProvider] = useState('CAP Survey');
   const [ptEventCode, setPtEventCode] = useState('CAP-2026-C');
-  const [ptDate, setPtDate] = useState('2026-12-01');
+  const [ptDate, setPtDate] = useState(todayIso);
   const [ptScore, setPtScore] = useState('100');
   const [ptSigned, setPtSigned] = useState(true);
 
@@ -69,7 +71,7 @@ export function AccreditationReadinessView({
   const [el6, setEl6] = useState(true);
   const [virtualObs, setVirtualObs] = useState(false);
   const [assessorQualified, setAssessorQualified] = useState(true);
-  const [compCompletedDate, setCompCompletedDate] = useState('2026-12-20');
+  const [compCompletedDate, setCompCompletedDate] = useState(todayIso);
 
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -95,7 +97,7 @@ export function AccreditationReadinessView({
     setEl6(comp.el6ProblemSolving);
     setVirtualObs(comp.virtualObsUsed);
     setAssessorQualified(comp.assessorQualified);
-    setCompCompletedDate(comp.completedDate ?? '2026-12-20');
+    setCompCompletedDate(comp.completedDate ?? todayIso);
   };
 
   const handleRecordPt = async () => {
@@ -527,8 +529,10 @@ export function AccreditationReadinessView({
                       </div>
                     </div>
                   ))}
-                  <div className="lv-alert lv-alert-ok lv-mono">
-                    POCT-ICU-04 vs Central Lab GLU Split-Sample Study (n={snapshot.poctComparability.sampleCount}): Mean Δ = {snapshot.poctComparability.meanAbsDiffPct}% • Max Δ = {snapshot.poctComparability.maxObservedDiffPct}% (Limit ±10.0%)
+                  <div
+                    className={`lv-alert ${snapshot.poctComparability.comparable ? 'lv-alert-ok' : 'lv-alert-danger'} lv-mono`}
+                  >
+                    {snapshot.poctComparability.deviceId} vs Central Lab {snapshot.poctComparability.assayCode} Comparability (n={snapshot.poctComparability.sampleCount}): Mean Δ = {snapshot.poctComparability.meanAbsDiffPct}% • Max Δ = {snapshot.poctComparability.maxObservedDiffPct}% (Limit ±10.0%)
                   </div>
                 </div>
               </div>
