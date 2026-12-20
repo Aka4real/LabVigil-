@@ -185,8 +185,8 @@ export function App() {
         <div className="lv-brand">
           <div className="lv-brand-title-row">
             <h1 className="lv-brand-title">LabVigil</h1>
-            <span className="lv-badge lv-badge-accent">Analytical Quality Console</span>
-            <span className="lv-badge">Zero-PHI • Non-Device QMS (§3060)</span>
+            <span className="lv-badge lv-badge-accent">Laboratory quality workspace</span>
+            <span className="lv-badge">Patient identifiers protected</span>
             {ownership && (
               <StatusBadge
                 status={ownership.source}
@@ -199,7 +199,7 @@ export function App() {
             )}
           </div>
           <p className="lv-brand-sub">
-            CLIA 2025 (CMS-3355-F) &amp; ISO 15189:2022 Deterministic Westgard Sigma • EP26 Lot Drift • RCV Lookback • 4-Point Jira CAPA Release Gate
+            A clear view of quality control, reagent performance, investigations and laboratory readiness.
           </p>
         </div>
 
@@ -261,16 +261,16 @@ export function App() {
         <div className="lv-card" style={{ maxWidth: '760px', margin: '24px auto' }}>
           <div className="lv-card-header">
             <div>
-              <h2 className="lv-card-title">Welcome to LabVigil — Empty Quality Workspace</h2>
+              <h2 className="lv-card-title">Your quality workspace is ready</h2>
               <p className="lv-card-subtitle">
-                Schema {health?.schemaVersion ?? 'v1'} is ready ({health?.schemaReady ? '12 Forge SQL tables initialized' : 'pending init'}). Load the synthetic zero-PHI clinical benchmark cohort to begin.
+                Start with a safe practice dataset. It contains fictional laboratory results, so you can explore the workflow without entering patient information.
               </p>
             </div>
             <StatusBadge status="ACTIVE" label="Schema Ready" />
           </div>
 
           <div className="lv-alert" style={{ marginBottom: '14px' }}>
-            <strong>Included Synthetic Benchmark Dataset (Zero-PHI):</strong>
+            <strong>What you can explore in the demo:</strong>
             <ul style={{ margin: '6px 0 0 18px', padding: 0 }}>
               <li>7 multi-department assays (HbA1c, HGB, GLU, K, NA, AST, INR) + Ward POCT-ICU-04</li>
               <li>HbA1c Runs 1–9 cleanly ending on a Run 9 1_2s warning — ready for live Run 10 2_2s rejection</li>
@@ -285,7 +285,7 @@ export function App() {
             disabled={seedBusy !== null}
             onClick={() => handleSeedDemo(false)}
           >
-            {seedBusy ?? 'Seed Synthetic Lab Cohort (<10s Async Worker)'}
+            {seedBusy ?? 'Load practice data'}
           </button>
         </div>
       ) : (
@@ -299,7 +299,7 @@ export function App() {
               className={`lv-tab ${activeTab === 'overview' ? 'is-active' : ''}`}
               onClick={() => setActiveTab('overview')}
             >
-              <span>Overview &amp; IQC</span>
+              <span>Quality control</span>
               <span className="lv-badge lv-mono">{snapshot.assays.length}</span>
             </button>
 
@@ -310,7 +310,7 @@ export function App() {
               className={`lv-tab ${activeTab === 'lots' ? 'is-active' : ''}`}
               onClick={() => setActiveTab('lots')}
             >
-              <span>Lots &amp; EP26</span>
+              <span>Reagent lots</span>
               <span className="lv-badge lv-mono">
                 {snapshot.reagentLots.filter((l) => l.status.includes('QUARANTINED')).length} Holds
               </span>
@@ -323,7 +323,7 @@ export function App() {
               className={`lv-tab ${activeTab === 'capa' ? 'is-active' : ''}`}
               onClick={() => setActiveTab('capa')}
             >
-              <span>CAPA Hub</span>
+              <span>Investigations</span>
               <span
                 className={`lv-badge lv-mono ${openCapaCount > 0 ? 'lv-badge-danger' : 'lv-badge-ok'}`}
               >
@@ -338,7 +338,7 @@ export function App() {
               className={`lv-tab ${activeTab === 'readiness' ? 'is-active' : ''}`}
               onClick={() => setActiveTab('readiness')}
             >
-              <span>PT / POCT / Comp</span>
+              <span>Lab readiness</span>
               <span className="lv-badge lv-mono">
                 {snapshot.staffEvaluations.filter((e) => e.authStatus === 'OVERDUE_HOLD').length} Hold
               </span>
@@ -351,7 +351,7 @@ export function App() {
               className={`lv-tab ${activeTab === 'audit' ? 'is-active' : ''}`}
               onClick={() => setActiveTab('audit')}
             >
-              <span>Audit &amp; Evidence</span>
+              <span>Records &amp; reports</span>
               <StatusBadge status={snapshot.auditVerification.status} />
             </button>
           </nav>
