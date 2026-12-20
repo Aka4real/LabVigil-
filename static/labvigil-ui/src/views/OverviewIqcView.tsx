@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  createControlLimitVersion,
   logCorrectiveAction,
   ResolverInvokeError,
   submitQcRun,
   switchGoalPack,
+  switchRuleMode,
 } from '../api';
 import { CsvImportModal } from '../components/CsvImportModal';
 import { LeveyJenningsSvg } from '../components/LeveyJenningsSvg';
@@ -11,10 +13,13 @@ import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { SigmaMatrixSvg } from '../components/SigmaMatrixSvg';
 import { StatusBadge } from '../components/StatusBadge';
 import type {
+  ControlLevelNo,
+  ControlStatsSource,
   CorrectiveActionCode,
   FullComplianceSnapshot,
   LabAssayRecord,
   QualityGoalPackId,
+  RuleMode,
   SubmitQcRunResponse,
 } from '../types';
 
@@ -76,6 +81,7 @@ export function OverviewIqcView({
 
   const runs = snapshot.qcRunsByAssay[assay.code] ?? [];
   const lots = snapshot.reagentLots.filter((l) => l.assayId === assay.id);
+  const controlLots = snapshot.controlLotsByAssay[assay.code] ?? [];
   const limitVersions = snapshot.limitVersionsByAssay[assay.code] ?? [];
   const pendingAction = snapshot.pendingCorrectiveActions[assay.code] ?? null;
 
@@ -96,7 +102,17 @@ export function OverviewIqcView({
   const [selectedLotId, setSelectedLotId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [switchingPack, setSwitchingPack] = useState(false);
+  const [switchingRuleMode, setSwitchingRuleMode] = useState(false);
   const [csvModalOpen, setCsvModalOpen] = useState(false);
+
+  const [showLimitEditor, setShowLimitEditor] = useState(false);
+  const [limLevelNo, setLimLevelNo] = useState<ControlLevelNo>(1);
+  const [limMean, setLimMean] = useState('6.00');
+  const [limSd, setLimSd] = useState('0.10');
+  const [limStatsSource, setLimStatsSource] = useState<ControlStatsSource>('LAB_20PT');
+  const [limBaselineN, setLimBaselineN] = useState('20');
+  const [limNewControlLot, setLimNewControlLot] = useState('');
+  const [savingLimit, setSavingLimit] = useState(false);
 
   const [actionCode, setActionCode] = useState<CorrectiveActionCode>('NEW_REAGENT_LOT');
   const [actionNote, setActionNote] = useState(
@@ -125,6 +141,18 @@ export function OverviewIqcView({
     setErrorMsg(null);
   }, [assay.code, assay.lockStatus, pendingAction !== null]);
 
+  useEffect(() => {
+    const lv =
+      limitVersions.find((v) => v.levelNo === limLevelNo && !v.effectiveTo) ??
+      limitVersions.find((v) => v.levelNo === limLevelNo);
+    if (lv) {
+      setLimMean(String(lv.targetMean));
+      setLimSd(String(lv.targetSd));
+      setLimStatsSource(lv.statsSource);
+      setLimBaselineN(String(lv.baselineN));
+    }
+  }, [assay.code, limLevelNo, limitVersions]);
+
   const latestRun = runs[runs.length - 1] ?? null;
   const openCapas = snapshot.capas.filter((c) => !c.gateReady).length;
   const overdueStaff = snapshot.staffEvaluations.filter(
@@ -133,6 +161,8 @@ export function OverviewIqcView({
   const driftHolds = snapshot.reagentLots.filter((l) =>
     l.status.includes('QUARANTINED'),
   ).length;
+  const selectedLotNumber =
+    lots.find((l) => l.id === selectedLotId)?.lotNumber ?? lots[0]?.lotNumber;
 
   const activeLimitSummary = activeL1Limit && activeL2Limit
     ? `L1 μ=${activeL1Limit.targetMean} (1s=${activeL1Limit.targetSd}, ${activeL1Limit.statsSource}) • L2 μ=${activeL2Limit.targetMean} (1s=${activeL2Limit.targetSd})`
@@ -198,6 +228,58 @@ export function OverviewIqcView({
       setErrorMsg(error instanceof Error ? error.message : String(error));
     } finally {
       setSwitchingPack(false);
+    }
+  };
+
+  const handleToggleRuleMode = async () => {
+    const nextMode: RuleMode =
+      assay.ruleMode === 'CLASSIC_MULTIRULE' ? 'WESTGARD_SIGMA' : 'CLASSIC_MULTIRULE';
+    setSwitchingRuleMode(true);
+    setErrorMsg(null);
+    try {
+      await switchRuleMode({ assayCode: assay.code, ruleMode: nextMode });
+      await onSnapshotChanged();
+    } catch (error) {
+      if (error instanceof ResolverInvokeError) {
+        setErrorMsg(`${error.errorCode}: ${error.message}`);
+      } else {
+        setErrorMsg(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setSwitchingRuleMode(false);
+    }
+  };
+
+  const handleCreateLimitVersion = async () => {
+    const mean = Number(limMean);
+    const sd = Number(limSd);
+    const n = Number(limBaselineN);
+    if (!Number.isFinite(mean) || !Number.isFinite(sd) || sd <= 0 || !Number.isFinite(n) || n < 1) {
+      setErrorMsg('Enter finite Target Mean, strictly positive Target SD (> 0), and Baseline N (>= 1).');
+      return;
+    }
+    setSavingLimit(true);
+    setErrorMsg(null);
+    try {
+      await createControlLimitVersion({
+        assayCode: assay.code,
+        levelNo: limLevelNo,
+        targetMean: mean,
+        targetSd: sd,
+        statsSource: limStatsSource,
+        baselineN: n,
+        newControlLotNumber: limNewControlLot.trim() || undefined,
+      });
+      setLimNewControlLot('');
+      await onSnapshotChanged();
+    } catch (error) {
+      if (error instanceof ResolverInvokeError) {
+        setErrorMsg(`${error.errorCode}: ${error.message}`);
+      } else {
+        setErrorMsg(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setSavingLimit(false);
     }
   };
 
@@ -297,7 +379,27 @@ export function OverviewIqcView({
                   Policy {assay.policyVersion} ({assay.ruleMode.replace(/_/g, ' ')})
                 </p>
               </div>
-              <div className="lv-actions-row">
+              <div className="lv-actions-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="lv-btn lv-btn-sm"
+                  disabled={switchingRuleMode}
+                  onClick={handleToggleRuleMode}
+                  title="Toggle between Classic Multirule (includes 1_2s warning) and Westgard Sigma Mode"
+                >
+                  {switchingRuleMode
+                    ? 'Switching Rules…'
+                    : assay.ruleMode === 'CLASSIC_MULTIRULE'
+                      ? 'Mode: Classic → Sigma'
+                      : 'Mode: Sigma → Classic'}
+                </button>
+                <button
+                  type="button"
+                  className="lv-btn lv-btn-sm"
+                  onClick={() => setShowLimitEditor((v) => !v)}
+                >
+                  {showLimitEditor ? 'Hide Control Limits' : `Control Limits (${limitVersions.length})`}
+                </button>
                 <button
                   type="button"
                   className="lv-btn lv-btn-sm"
@@ -472,6 +574,11 @@ export function OverviewIqcView({
                   <StatusBadge status={lastResult.verdict} />
                 </div>
                 <div style={{ marginTop: '4px' }}>{lastResult.explanation}</div>
+                {lastResult.unverifiedStatsNotice && (
+                  <div style={{ marginTop: '6px', fontSize: '11.5px', fontWeight: 600 }}>
+                    42 CFR 493.1256(d)(10) Advisory: Evaluated using unverified manufacturer package-insert limits (MFR_UNVERIFIED). Establish a 20-point in-house laboratory Mean &amp; SD.
+                  </div>
+                )}
                 {lastResult.contributingClues.length > 0 && (
                   <div style={{ marginTop: '6px', fontSize: '11.5px' }}>
                     <strong>Investigation Clue:</strong> {lastResult.contributingClues.join(' • ')}
@@ -573,8 +680,181 @@ export function OverviewIqcView({
         </div>
       </div>
 
+      {showLimitEditor && (
+        <div className="lv-card">
+          <div className="lv-card-header">
+            <div>
+              <h3 className="lv-card-title">
+                Control Lots &amp; Versioned Target Limits ({assay.code})
+              </h3>
+              <p className="lv-card-subtitle">
+                Creating a new Mean/1s version or swapping a QC control lot closes the prior version at effectiveFrom so historical Z-scores never drift retroactively (42 CFR 493.1256(d)(10)).
+              </p>
+            </div>
+            <button
+              type="button"
+              className="lv-btn lv-btn-sm"
+              onClick={() => setShowLimitEditor(false)}
+            >
+              Close
+            </button>
+          </div>
+
+          {(activeL1Limit?.statsSource === 'MFR_UNVERIFIED' ||
+            activeL2Limit?.statsSource === 'MFR_UNVERIFIED') && (
+            <div className="lv-alert lv-alert-warn" style={{ marginBottom: '12px' }}>
+              <strong>Unverified Manufacturer Package-Insert Limits Active:</strong> Establish a 20-point in-house laboratory Mean &amp; SD (`LAB_20PT`) per 42 CFR 493.1256(d)(10).
+            </div>
+          )}
+
+          <div className="lv-grid-2col">
+            <div className="lv-table-wrap">
+              <table className="lv-table">
+                <thead>
+                  <tr>
+                    <th>Level</th>
+                    <th>Control Lot</th>
+                    <th>Mean / 1s</th>
+                    <th>Stats Source</th>
+                    <th>Effective Window</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {limitVersions.map((lv) => {
+                    const cLot = controlLots.find((c) => c.id === lv.controlLotId);
+                    const isCurrent = !lv.effectiveTo;
+                    return (
+                      <tr key={lv.id}>
+                        <td className="lv-mono" style={{ fontWeight: 700 }}>
+                          L{lv.levelNo}
+                        </td>
+                        <td className="lv-mono" style={{ fontSize: '11.5px' }}>
+                          {cLot?.lotNumber ?? lv.controlLotId}
+                          {cLot && !cLot.isActive ? ' (Retired)' : ''}
+                        </td>
+                        <td className="lv-mono">
+                          μ={lv.targetMean} / 1s={lv.targetSd}
+                        </td>
+                        <td>
+                          <StatusBadge
+                            status={lv.statsSource === 'LAB_20PT' ? 'PASS' : 'WARNING'}
+                            label={`${lv.statsSource} (n=${lv.baselineN})`}
+                          />
+                        </td>
+                        <td className="lv-mono" style={{ fontSize: '11px' }}>
+                          {lv.effectiveFrom.slice(0, 10)} → {isCurrent ? 'ACTIVE' : lv.effectiveTo?.slice(0, 10)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="lv-stack" style={{ gap: '8px' }}>
+              <div className="lv-grid-2col">
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-lim-level">
+                    Control Level
+                  </label>
+                  <select
+                    id="lv-lim-level"
+                    className="lv-select lv-mono"
+                    value={limLevelNo}
+                    onChange={(e) => setLimLevelNo(Number(e.target.value) as ControlLevelNo)}
+                  >
+                    <option value={1}>Level 1 (Normal)</option>
+                    <option value={2}>Level 2 (Abnormal)</option>
+                    {assay.controlLevels === 3 && <option value={3}>Level 3 (High)</option>}
+                  </select>
+                </div>
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-lim-source">
+                    Statistics Source
+                  </label>
+                  <select
+                    id="lv-lim-source"
+                    className="lv-select lv-mono"
+                    value={limStatsSource}
+                    onChange={(e) => setLimStatsSource(e.target.value as ControlStatsSource)}
+                  >
+                    <option value="LAB_20PT">LAB_20PT (Verified ≥20 pts)</option>
+                    <option value="MFR_UNVERIFIED">MFR_UNVERIFIED (Package Insert)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="lv-grid-3col">
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-lim-mean">
+                    Target Mean (μ)
+                  </label>
+                  <input
+                    id="lv-lim-mean"
+                    type="number"
+                    step="0.01"
+                    className="lv-input lv-mono"
+                    value={limMean}
+                    onChange={(e) => setLimMean(e.target.value)}
+                  />
+                </div>
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-lim-sd">
+                    Target 1s
+                  </label>
+                  <input
+                    id="lv-lim-sd"
+                    type="number"
+                    step="0.001"
+                    className="lv-input lv-mono"
+                    value={limSd}
+                    onChange={(e) => setLimSd(e.target.value)}
+                  />
+                </div>
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-lim-n">
+                    Baseline N
+                  </label>
+                  <input
+                    id="lv-lim-n"
+                    type="number"
+                    min={1}
+                    className="lv-input lv-mono"
+                    value={limBaselineN}
+                    onChange={(e) => setLimBaselineN(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="lv-field">
+                <label className="lv-label" htmlFor="lv-lim-lot">
+                  New Control Material Lot Number (optional swap)
+                </label>
+                <input
+                  id="lv-lim-lot"
+                  className="lv-input lv-mono"
+                  placeholder="Leave blank to keep active control lot, or e.g. QC-L1-2027-02"
+                  value={limNewControlLot}
+                  onChange={(e) => setLimNewControlLot(e.target.value)}
+                />
+              </div>
+
+              <button
+                type="button"
+                className="lv-btn lv-btn-primary"
+                disabled={savingLimit}
+                onClick={handleCreateLimitVersion}
+              >
+                {savingLimit ? 'Saving Version…' : `Publish L${limLevelNo} Control Limit Version`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <CsvImportModal
         assayCode={assay.code}
+        defaultLotNumber={selectedLotNumber}
         open={csvModalOpen}
         onClose={() => setCsvModalOpen(false)}
         onImported={onSnapshotChanged}

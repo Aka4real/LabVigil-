@@ -7,9 +7,16 @@ import { Ep26PairedSampleInput } from './engine/ep26Drift';
 import { PhiGuardBlockedError } from './engine/phiGuard';
 import { RcvMethod } from './engine/rcvLookback';
 import {
+  CompetencyCycleType,
+  StaffRoleType,
+} from './engine/competency';
+import {
+  ControlLevelNo,
+  ControlStatsSource,
   CorrectiveActionCode,
   PHI_GUARD_BLOCKED_CODE,
   QualityGoalPackId,
+  RuleMode,
 } from './engine/types';
 import {
   applySchemaMigrations,
@@ -32,14 +39,17 @@ import { publishCapaEvidencePage } from './services/confluenceClient';
 import { buildCapaEvidencePack } from './services/evidencePack';
 import {
   adjudicateLookbackSpecimenWorkflow,
+  createControlLimitVersionWorkflow,
   importCsvIqcWorkflow,
   loadWorkspaceSnapshot,
   logCorrectiveActionWorkflow,
   quarantineLotAndOpenCapaWorkflow,
   recordEnvReadingWorkflow,
   recordPtEventWorkflow,
+  recordStaffCompetencyWorkflow,
   submitQcRunWorkflow,
   switchAssayGoalPackWorkflow,
+  switchAssayRuleModeWorkflow,
   updateCapaInvestigationWorkflow,
   verifyCandidateReagentLotWorkflow,
 } from './services/qcWorkflow';
@@ -273,6 +283,57 @@ resolver.define('switchGoalPack', async (req) => {
   }
 });
 
+resolver.define('switchRuleMode', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as { assayCode: string; ruleMode: RuleMode };
+    const res = await switchAssayRuleModeWorkflow({
+      assayCode: String(p.assayCode ?? ''),
+      ruleMode: p.ruleMode,
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('createControlLimitVersion', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      assayCode: string;
+      levelNo: ControlLevelNo;
+      targetMean: number;
+      targetSd: number;
+      statsSource: ControlStatsSource;
+      baselineN: number;
+      newControlLotNumber?: string;
+      materialName?: string;
+      manufacturer?: string;
+      expiryDate?: string;
+      effectiveFromIso?: string;
+    };
+    const res = await createControlLimitVersionWorkflow({
+      assayCode: String(p.assayCode ?? ''),
+      levelNo: Number(p.levelNo) as ControlLevelNo,
+      targetMean: Number(p.targetMean),
+      targetSd: Number(p.targetSd),
+      statsSource: p.statsSource,
+      baselineN: Number(p.baselineN),
+      newControlLotNumber: p.newControlLotNumber,
+      materialName: p.materialName,
+      manufacturer: p.manufacturer,
+      expiryDate: p.expiryDate,
+      effectiveFromIso: p.effectiveFromIso,
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 resolver.define('downloadCsvTemplate', async () => {
   return {
     ok: true,
@@ -477,6 +538,7 @@ resolver.define('recordPtEvent', async (req) => {
       eventDate: String(p.eventDate ?? ''),
       scorePct: Number(p.scorePct),
       attestationSigned: Boolean(p.attestationSigned),
+      projectKey: getContextProjectKey(req as never),
       actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
     });
     return { ok: true, ...res };
@@ -506,6 +568,51 @@ resolver.define('recordEnvReading', async (req) => {
       recordedMinC: Number(p.recordedMinC),
       recordedMaxC: Number(p.recordedMaxC),
       recordedCurrC: Number(p.recordedCurrC),
+      projectKey: getContextProjectKey(req as never),
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('recordStaffCompetency', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as {
+      staffCode: string;
+      staffDisplayName?: string;
+      roleType: StaffRoleType;
+      assayOrPlatform: string;
+      isPoct: boolean;
+      firstTestingDate: string;
+      initialTrainingDate: string;
+      cycleType: CompetencyCycleType;
+      el1DirectObs: boolean;
+      el2Reporting: boolean;
+      el3RecordsReview: boolean;
+      el4MaintObs: boolean;
+      el5BlindPt: boolean;
+      el6ProblemSolving: boolean;
+      virtualObsUsed: boolean;
+      assessorQualified: boolean;
+      completedDate?: string | null;
+      dueDateOverride?: string | null;
+    };
+    const res = await recordStaffCompetencyWorkflow({
+      ...p,
+      staffCode: String(p.staffCode ?? ''),
+      assayOrPlatform: String(p.assayOrPlatform ?? ''),
+      isPoct: Boolean(p.isPoct),
+      el1DirectObs: Boolean(p.el1DirectObs),
+      el2Reporting: Boolean(p.el2Reporting),
+      el3RecordsReview: Boolean(p.el3RecordsReview),
+      el4MaintObs: Boolean(p.el4MaintObs),
+      el5BlindPt: Boolean(p.el5BlindPt),
+      el6ProblemSolving: Boolean(p.el6ProblemSolving),
+      virtualObsUsed: Boolean(p.virtualObsUsed),
+      assessorQualified: Boolean(p.assessorQualified),
       actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
     });
     return { ok: true, ...res };

@@ -26,6 +26,16 @@ import type {
   StorageUnitType,
   SubmitQcRunResponse,
   VerifyCandidateLotResponse,
+  AlternativeAccuracySchedule,
+  CompetencyCycleType,
+  ControlLevelNo,
+  ControlStatsSource,
+  QcControlLimitVersionRecord,
+  QcControlLotRecord,
+  RuleMode,
+  StaffCompetencyEvaluation,
+  StaffCompetencyRecord,
+  StaffRoleType,
 } from './types';
 
 export class ResolverInvokeError extends Error {
@@ -192,6 +202,33 @@ export async function switchGoalPack(payload: {
   return callResolver('switchGoalPack', payload);
 }
 
+export async function switchRuleMode(payload: {
+  assayCode: string;
+  ruleMode: RuleMode;
+}): Promise<{ ok: true; assay: LabAssayRecord }> {
+  return callResolver('switchRuleMode', payload);
+}
+
+export async function createControlLimitVersion(payload: {
+  assayCode: string;
+  levelNo: ControlLevelNo;
+  targetMean: number;
+  targetSd: number;
+  statsSource: ControlStatsSource;
+  baselineN: number;
+  newControlLotNumber?: string;
+  materialName?: string;
+  manufacturer?: string;
+  expiryDate?: string;
+  effectiveFromIso?: string;
+}): Promise<{
+  ok: true;
+  limitVersion: QcControlLimitVersionRecord;
+  controlLot: QcControlLotRecord;
+}> {
+  return callResolver('createControlLimitVersion', payload);
+}
+
 export async function downloadCsvTemplate(): Promise<{
   ok: true;
   filename: string;
@@ -277,6 +314,8 @@ export async function recordPtEvent(payload: {
   event: PtEventRecord;
   streak: PtStreakEvaluation;
   requiresBiannualAlternativeCheck: boolean;
+  alternativeSchedule: AlternativeAccuracySchedule;
+  createdCapa: CapaRecord | null;
 }> {
   return callResolver('recordPtEvent', payload);
 }
@@ -291,8 +330,40 @@ export async function recordEnvReading(payload: {
   recordedMaxC: number;
   recordedCurrC: number;
   durationMinutes?: number;
-}): Promise<{ ok: true; log: EnvSensorLogRecord; quarantinedCount: number }> {
+}): Promise<{
+  ok: true;
+  log: EnvSensorLogRecord;
+  quarantinedCount: number;
+  createdCapa: CapaRecord | null;
+}> {
   return callResolver('recordEnvReading', payload);
+}
+
+export async function recordStaffCompetency(payload: {
+  staffCode: string;
+  staffDisplayName?: string;
+  roleType: StaffRoleType;
+  assayOrPlatform: string;
+  isPoct: boolean;
+  firstTestingDate: string;
+  initialTrainingDate: string;
+  cycleType: CompetencyCycleType;
+  el1DirectObs: boolean;
+  el2Reporting: boolean;
+  el3RecordsReview: boolean;
+  el4MaintObs: boolean;
+  el5BlindPt: boolean;
+  el6ProblemSolving: boolean;
+  virtualObsUsed: boolean;
+  assessorQualified: boolean;
+  completedDate?: string | null;
+  dueDateOverride?: string | null;
+}): Promise<{
+  ok: true;
+  record: StaffCompetencyRecord;
+  evaluation: StaffCompetencyEvaluation;
+}> {
+  return callResolver('recordStaffCompetency', payload);
 }
 
 export async function verifyAuditChainNow(): Promise<{
@@ -344,41 +415,5 @@ export async function launchRovoDirector(prompt: string): Promise<{ opened: bool
       opened: false,
       reason: error instanceof Error ? error.message : String(error),
     };
-  }
-}
-
-export function triggerBrowserDownload(filename: string, content: string, mimeType = 'text/plain;charset=utf-8'): void {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
-}
-
-export async function copyTextToClipboard(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-  try {
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(area);
-    return ok;
-  } catch {
-    return false;
   }
 }

@@ -4,9 +4,9 @@ import {
   getCapaPanelData,
   publishCapaToConfluence,
   ResolverInvokeError,
-  triggerBrowserDownload,
   updateCapaInvestigation,
 } from '../api';
+import { triggerBrowserDownload } from '../browserActions';
 import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { StatusBadge } from '../components/StatusBadge';
 import type {
@@ -38,6 +38,10 @@ export function CapaPanelView({
   const [aggCountDraft, setAggCountDraft] = useState('0');
   const [rcvMethod, setRcvMethod] = useState<RcvMethod>('SYMMETRIC');
   const [retestDrafts, setRetestDrafts] = useState<Record<string, string>>({});
+  const [newAccToken, setNewAccToken] = useState('ACC-2026-0412');
+  const [newAccOrig, setNewAccOrig] = useState('6.8');
+  const [newAccRetest, setNewAccRetest] = useState('7.4');
+  const [newAccNotify, setNewAccNotify] = useState(false);
   const [publishResult, setPublishResult] = useState<PublishCapaToConfluenceResponse | null>(null);
 
   useEffect(() => {
@@ -156,6 +160,43 @@ export function CapaPanelView({
       );
     } catch (error) {
       setErrorBanner(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAddOpaqueAccession = async () => {
+    const token = newAccToken.trim();
+    const orig = Number(newAccOrig);
+    const retest = Number(newAccRetest);
+    if (!token || !Number.isFinite(orig) || orig <= 0 || !Number.isFinite(retest) || retest <= 0) {
+      setErrorBanner('Enter a valid opaque accession token (zero PHI) and positive numeric original/retest values.');
+      return;
+    }
+    setBusyAction('add-accession');
+    setErrorBanner(null);
+    setInfoBanner(null);
+    try {
+      const res = await adjudicateLookback({
+        jiraIssueKey: capa.jiraIssueKey,
+        accessionToken: token,
+        originalValue: orig,
+        retestValue: retest,
+        method: rcvMethod,
+        markClinicianNotified: newAccNotify,
+      });
+      await refreshAfterMutation(capa.jiraIssueKey);
+      const pctText = res.specimen.pctShift !== null ? `${res.specimen.pctShift.toFixed(2)}%` : 'N/A';
+      const rcvText = res.specimen.rcvThresholdPct !== null ? `${res.specimen.rcvThresholdPct.toFixed(2)}%` : 'N/A';
+      setInfoBanner(
+        `Evaluated opaque accession ${token}: Δ=${pctText} vs RCV ${rcvText} → ${res.specimen.disposition.replace(/_/g, ' ')}.`,
+      );
+    } catch (error) {
+      if (error instanceof ResolverInvokeError) {
+        setErrorBanner(`${error.errorCode}: ${error.message}`);
+      } else {
+        setErrorBanner(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       setBusyAction(null);
     }
@@ -447,6 +488,69 @@ export function CapaPanelView({
                 Mark Lookback Complete
               </button>
             )}
+          </div>
+        </div>
+
+        <div className="lv-alert" style={{ marginBottom: '10px' }}>
+          <div className="lv-alert-title">Evaluate / Add Opaque Patient Accession (Zero-PHI RCV Lookback)</div>
+          <div
+            className="lv-actions-row"
+            style={{ marginTop: '6px', flexWrap: 'wrap', gap: '8px', alignItems: 'flex-end' }}
+          >
+            <div className="lv-field" style={{ minWidth: '150px' }}>
+              <label className="lv-label" htmlFor="lv-new-acc-token">
+                Opaque Accession Token
+              </label>
+              <input
+                id="lv-new-acc-token"
+                className="lv-input lv-mono"
+                placeholder="ACC-2026-0412"
+                value={newAccToken}
+                onChange={(e) => setNewAccToken(e.target.value)}
+              />
+            </div>
+            <div className="lv-field" style={{ width: '110px' }}>
+              <label className="lv-label" htmlFor="lv-new-acc-orig">
+                Original Value
+              </label>
+              <input
+                id="lv-new-acc-orig"
+                type="number"
+                step="0.01"
+                className="lv-input lv-mono"
+                value={newAccOrig}
+                onChange={(e) => setNewAccOrig(e.target.value)}
+              />
+            </div>
+            <div className="lv-field" style={{ width: '110px' }}>
+              <label className="lv-label" htmlFor="lv-new-acc-retest">
+                Retest Value
+              </label>
+              <input
+                id="lv-new-acc-retest"
+                type="number"
+                step="0.01"
+                className="lv-input lv-mono"
+                value={newAccRetest}
+                onChange={(e) => setNewAccRetest(e.target.value)}
+              />
+            </div>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '12px', paddingBottom: '6px' }}>
+              <input
+                type="checkbox"
+                checked={newAccNotify}
+                onChange={(e) => setNewAccNotify(e.target.checked)}
+              />
+              Clinician Notified
+            </label>
+            <button
+              type="button"
+              className="lv-btn lv-btn-sm lv-btn-primary"
+              disabled={busyAction !== null}
+              onClick={handleAddOpaqueAccession}
+            >
+              {busyAction === 'add-accession' ? 'Evaluating RCV…' : 'Evaluate & Save Accession'}
+            </button>
           </div>
         </div>
 

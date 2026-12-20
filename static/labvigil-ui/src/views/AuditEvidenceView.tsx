@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import {
   getEvidencePack,
   publishCapaToConfluence,
-  triggerBrowserDownload,
   verifyAuditChainNow,
 } from '../api';
+import { triggerBrowserDownload } from '../browserActions';
 import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { StatusBadge } from '../components/StatusBadge';
 import type {
@@ -30,6 +30,7 @@ export function AuditEvidenceView({
     snapshot.capas[0]?.jiraIssueKey ?? '',
   );
   const [pack, setPack] = useState<CapaEvidencePack | null>(null);
+  const [previewMode, setPreviewMode] = useState<'MARKDOWN' | 'XHTML' | 'JSON'>('MARKDOWN');
   const [publishRes, setPublishRes] = useState<PublishCapaToConfluenceResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -206,11 +207,40 @@ export function AuditEvidenceView({
 
         {pack ? (
           <div className="lv-stack" style={{ gap: '10px' }}>
-            <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
+            <div className="lv-actions-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
               <div className="lv-mono" style={{ fontSize: '11.5px' }}>
                 Retention: <strong>{pack.retention.retainUntilDate}</strong> ({pack.retention.yearsMinimum} yr) • {pack.retention.citation}
               </div>
-              <div className="lv-actions-row">
+              <div className="lv-actions-row" style={{ flexWrap: 'wrap', gap: '6px' }}>
+                <div className="lv-subtabs" role="tablist" aria-label="Evidence pack preview format">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewMode === 'MARKDOWN'}
+                    className={`lv-subtab ${previewMode === 'MARKDOWN' ? 'is-active' : ''}`}
+                    onClick={() => setPreviewMode('MARKDOWN')}
+                  >
+                    Markdown
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewMode === 'XHTML'}
+                    className={`lv-subtab ${previewMode === 'XHTML' ? 'is-active' : ''}`}
+                    onClick={() => setPreviewMode('XHTML')}
+                  >
+                    Confluence XHTML
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewMode === 'JSON'}
+                    className={`lv-subtab ${previewMode === 'JSON' ? 'is-active' : ''}`}
+                    onClick={() => setPreviewMode('JSON')}
+                  >
+                    Canonical JSON
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="lv-btn lv-btn-sm"
@@ -229,17 +259,36 @@ export function AuditEvidenceView({
                   className="lv-btn lv-btn-sm"
                   onClick={() =>
                     triggerBrowserDownload(
+                      `${pack.jiraIssueKey}-storage.xhtml`,
+                      pack.storageXhtml,
+                      'application/xhtml+xml;charset=utf-8',
+                    )
+                  }
+                >
+                  Download XHTML
+                </button>
+                <button
+                  type="button"
+                  className="lv-btn lv-btn-sm"
+                  onClick={() =>
+                    triggerBrowserDownload(
                       `${pack.jiraIssueKey}-evidence.json`,
                       JSON.stringify(pack.jsonPayload, null, 2),
                       'application/json;charset=utf-8',
                     )
                   }
                 >
-                  Download Canonical JSON
+                  Download JSON
                 </button>
               </div>
             </div>
-            <pre className="lv-code-preview">{pack.markdown}</pre>
+            <pre className="lv-code-preview">
+              {previewMode === 'MARKDOWN'
+                ? pack.markdown
+                : previewMode === 'XHTML'
+                  ? pack.storageXhtml
+                  : JSON.stringify(pack.jsonPayload, null, 2)}
+            </pre>
           </div>
         ) : (
           <div className="lv-alert">

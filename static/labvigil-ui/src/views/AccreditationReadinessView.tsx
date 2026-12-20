@@ -2,27 +2,36 @@ import { useState } from 'react';
 import {
   recordEnvReading,
   recordPtEvent,
+  recordStaffCompetency,
   ResolverInvokeError,
 } from '../api';
 import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { StatusBadge } from '../components/StatusBadge';
 import type {
+  CompetencyCycleType,
   FullComplianceSnapshot,
+  StaffCompetencyRecord,
+  StaffRoleType,
   StorageUnitType,
 } from '../types';
 
 interface AccreditationReadinessViewProps {
   snapshot: FullComplianceSnapshot;
   onSnapshotChanged: () => Promise<void>;
+  onNavigateToCapa?: (issueKey: string) => void;
 }
 
 type ReadinessSubView = 'PT_POCT' | 'COLD_COMP';
+type RulebookTab = 'NEWLY_REGULATED' | 'REMOVED' | 'TIGHTENED';
 
 export function AccreditationReadinessView({
   snapshot,
   onSnapshotChanged,
+  onNavigateToCapa,
 }: AccreditationReadinessViewProps) {
   const [subView, setSubView] = useState<ReadinessSubView>('PT_POCT');
+  const [showRulebook, setShowRulebook] = useState(false);
+  const [rulebookTab, setRulebookTab] = useState<RulebookTab>('NEWLY_REGULATED');
 
   // PT Event Form state
   const [ptAssayCode, setPtAssayCode] = useState('HBA1C');
@@ -43,15 +52,56 @@ export function AccreditationReadinessView({
   const [envRecCurr, setEnvRecCurr] = useState('5.1');
   const [envDuration, setEnvDuration] = useState('0');
 
+  // Staff Competency Editor state
+  const [editingStaffCode, setEditingStaffCode] = useState('STF-MLS-02');
+  const [staffDisplayName, setStaffDisplayName] = useState('A. Patel, MLS(ASCP)');
+  const [staffRole, setStaffRole] = useState<StaffRoleType>('MLS');
+  const [staffPlatform, setStaffPlatform] = useState('Roche Cobas Chemistry & HPLC');
+  const [staffIsPoct, setStaffIsPoct] = useState(false);
+  const [staffFirstTest, setStaffFirstTest] = useState('2026-06-01');
+  const [staffInitTrain, setStaffInitTrain] = useState('2026-05-25');
+  const [staffCycle, setStaffCycle] = useState<CompetencyCycleType>('YEAR1_6MO');
+  const [el1, setEl1] = useState(true);
+  const [el2, setEl2] = useState(true);
+  const [el3, setEl3] = useState(true);
+  const [el4, setEl4] = useState(true);
+  const [el5, setEl5] = useState(true);
+  const [el6, setEl6] = useState(true);
+  const [virtualObs, setVirtualObs] = useState(false);
+  const [assessorQualified, setAssessorQualified] = useState(true);
+  const [compCompletedDate, setCompCompletedDate] = useState('2026-12-20');
+
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [lastCreatedCapaKey, setLastCreatedCapaKey] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const assayCodeById = new Map(snapshot.assays.map((a) => [a.id, a.code]));
 
+  const loadCompetencyDraft = (comp: StaffCompetencyRecord) => {
+    setEditingStaffCode(comp.staffCode);
+    setStaffDisplayName(comp.staffDisplayName);
+    setStaffRole(comp.roleType);
+    setStaffPlatform(comp.assayOrPlatform);
+    setStaffIsPoct(comp.isPoct);
+    setStaffFirstTest(comp.firstTestingDate);
+    setStaffInitTrain(comp.initialTrainingDate);
+    setStaffCycle(comp.cycleType);
+    setEl1(comp.el1DirectObs);
+    setEl2(comp.el2Reporting);
+    setEl3(comp.el3RecordsReview);
+    setEl4(comp.el4MaintObs);
+    setEl5(comp.el5BlindPt);
+    setEl6(comp.el6ProblemSolving);
+    setVirtualObs(comp.virtualObsUsed);
+    setAssessorQualified(comp.assessorQualified);
+    setCompCompletedDate(comp.completedDate ?? '2026-12-20');
+  };
+
   const handleRecordPt = async () => {
     setBusy(true);
     setMsg(null);
+    setLastCreatedCapaKey(null);
     setErr(null);
     try {
       const res = await recordPtEvent({
@@ -63,8 +113,17 @@ export function AccreditationReadinessView({
         attestationSigned: ptSigned,
       });
       await onSnapshotChanged();
+      if (res.createdCapa) {
+        setLastCreatedCapaKey(res.createdCapa.jiraIssueKey);
+      }
+      const altText = res.alternativeSchedule.required
+        ? ` Mandatory biannual (every ${res.alternativeSchedule.cadenceMonths} mo) alternative accuracy check due ${res.alternativeSchedule.nextDueDate ?? 'pending'} (${res.alternativeSchedule.citation}).`
+        : '';
+      const capaText = res.createdCapa
+        ? ` Auto-created linked Jira CAPA ${res.createdCapa.jiraIssueKey}.`
+        : '';
       setMsg(
-        `PT Event ${res.event.eventCode} graded ${res.event.gradingStatus} (threshold ${res.event.passThresholdPct}%). ${res.streak.summary}${res.requiresBiannualAlternativeCheck ? ' Flagged for biannual alternative assessment (removed CMS-3355-F analyte).' : ''}`,
+        `PT Event ${res.event.eventCode} graded ${res.event.gradingStatus} (threshold ${res.event.passThresholdPct}%). ${res.streak.summary}${altText}${capaText}`,
       );
     } catch (error) {
       if (error instanceof ResolverInvokeError) {
@@ -80,6 +139,7 @@ export function AccreditationReadinessView({
   const handleRecordEnv = async () => {
     setBusy(true);
     setMsg(null);
+    setLastCreatedCapaKey(null);
     setErr(null);
     try {
       const res = await recordEnvReading({
@@ -94,13 +154,60 @@ export function AccreditationReadinessView({
         durationMinutes: Number(envDuration) || 0,
       });
       await onSnapshotChanged();
+      if (res.createdCapa) {
+        setLastCreatedCapaKey(res.createdCapa.jiraIssueKey);
+      }
       setMsg(
         res.log.excursionFlag
-          ? `EXCURSION LOGGED on ${res.log.storageUnitId} (${res.log.recordedMinC}°C–${res.log.recordedMaxC}°C). Quarantined ${res.quarantinedCount} stored reagent lot(s).`
+          ? `EXCURSION LOGGED on ${res.log.storageUnitId} (${res.log.recordedMinC}°C–${res.log.recordedMaxC}°C). Quarantined ${res.quarantinedCount} stored reagent lot(s).${res.createdCapa ? ` Auto-created linked Jira CAPA ${res.createdCapa.jiraIssueKey}.` : ''}`
           : `Normal sensor log recorded for ${res.log.storageUnitId} (${res.log.recordedCurrC}°C within ${res.log.minLimitC}–${res.log.maxLimitC}°C).`,
       );
     } catch (error) {
-      setErr(error instanceof Error ? error.message : String(error));
+      if (error instanceof ResolverInvokeError) {
+        setErr(`${error.errorCode}: ${error.message}`);
+      } else {
+        setErr(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveCompetency = async () => {
+    setBusy(true);
+    setMsg(null);
+    setLastCreatedCapaKey(null);
+    setErr(null);
+    try {
+      const res = await recordStaffCompetency({
+        staffCode: editingStaffCode,
+        staffDisplayName,
+        roleType: staffRole,
+        assayOrPlatform: staffPlatform,
+        isPoct: staffIsPoct,
+        firstTestingDate: staffFirstTest,
+        initialTrainingDate: staffInitTrain,
+        cycleType: staffCycle,
+        el1DirectObs: el1,
+        el2Reporting: el2,
+        el3RecordsReview: el3,
+        el4MaintObs: el4,
+        el5BlindPt: el5,
+        el6ProblemSolving: el6,
+        virtualObsUsed: virtualObs,
+        assessorQualified,
+        completedDate: compCompletedDate.trim() || null,
+      });
+      await onSnapshotChanged();
+      setMsg(
+        `Competency updated for ${res.record.staffCode}: ${res.evaluation.authStatus} (${res.evaluation.completedElementCount}/${res.evaluation.requiredElementCount} elements). Next due: ${res.record.dueDate}.${res.evaluation.blockingReasons.length > 0 ? ` Blocking: ${res.evaluation.blockingReasons.join('; ')}` : ''}`,
+      );
+    } catch (error) {
+      if (error instanceof ResolverInvokeError) {
+        setErr(`${error.errorCode}: ${error.message}`);
+      } else {
+        setErr(error instanceof Error ? error.message : String(error));
+      }
     } finally {
       setBusy(false);
     }
@@ -137,7 +244,22 @@ export function AccreditationReadinessView({
       </div>
 
       {err && <div className="lv-alert lv-alert-danger">{err}</div>}
-      {msg && <div className="lv-alert lv-alert-ok">{msg}</div>}
+      {msg && (
+        <div className="lv-alert lv-alert-ok">
+          <div className="lv-actions-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+            <span>{msg}</span>
+            {lastCreatedCapaKey && onNavigateToCapa && (
+              <button
+                type="button"
+                className="lv-btn lv-btn-sm lv-btn-danger"
+                onClick={() => onNavigateToCapa(lastCreatedCapaKey)}
+              >
+                Open Linked Jira CAPA ({lastCreatedCapaKey})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {subView === 'PT_POCT' ? (
         <div className="lv-stack">
@@ -170,6 +292,113 @@ export function AccreditationReadinessView({
                 {snapshot.poctComparability.deviceId} max Δ {snapshot.poctComparability.maxObservedDiffPct}%
               </div>
             </div>
+          </div>
+
+          <div className="lv-card">
+            <div className="lv-card-header">
+              <div>
+                <h3 className="lv-card-title">CMS-3355-F Regulatory Catalog &amp; Tightened Acceptance Limits</h3>
+                <p className="lv-card-subtitle">
+                  {snapshot.clia2025Summary.newlyRegulatedCount} newly regulated analytes • {snapshot.clia2025Summary.removedCount} removed analytes (auto 6-month alternative checks) • {snapshot.clia2025Summary.tightenedLimits.length} tightened Subpart I limits
+                </p>
+              </div>
+              <button
+                type="button"
+                className="lv-btn lv-btn-sm"
+                onClick={() => setShowRulebook((v) => !v)}
+              >
+                {showRulebook ? 'Hide Rulebook Catalog' : 'Explore CMS-3355-F Catalog'}
+              </button>
+            </div>
+
+            {showRulebook && (
+              <div className="lv-stack" style={{ gap: '10px' }}>
+                <div className="lv-subtabs" role="tablist" aria-label="CMS-3355-F Rulebook Category">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={rulebookTab === 'NEWLY_REGULATED'}
+                    className={`lv-subtab ${rulebookTab === 'NEWLY_REGULATED' ? 'is-active' : ''}`}
+                    onClick={() => setRulebookTab('NEWLY_REGULATED')}
+                  >
+                    Newly Regulated ({snapshot.clia2025Summary.newlyRegulatedAnalytes.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={rulebookTab === 'REMOVED'}
+                    className={`lv-subtab ${rulebookTab === 'REMOVED' ? 'is-active' : ''}`}
+                    onClick={() => setRulebookTab('REMOVED')}
+                  >
+                    Removed / 6-Mo Alt Check ({snapshot.clia2025Summary.removedAnalytes.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={rulebookTab === 'TIGHTENED'}
+                    className={`lv-subtab ${rulebookTab === 'TIGHTENED' ? 'is-active' : ''}`}
+                    onClick={() => setRulebookTab('TIGHTENED')}
+                  >
+                    Tightened Quantitative Limits ({snapshot.clia2025Summary.tightenedLimits.length})
+                  </button>
+                </div>
+
+                {rulebookTab === 'TIGHTENED' ? (
+                  <div className="lv-table-wrap">
+                    <table className="lv-table">
+                      <thead>
+                        <tr>
+                          <th>Code</th>
+                          <th>Analyte</th>
+                          <th>Legacy Limit</th>
+                          <th>CMS-3355-F Limit</th>
+                          <th>Shift / Citation</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {snapshot.clia2025Summary.tightenedLimits.map((t) => (
+                          <tr key={t.code}>
+                            <td className="lv-mono" style={{ fontWeight: 700 }}>{t.code}</td>
+                            <td>{t.name}</td>
+                            <td className="lv-mono">{t.legacyLimit}</td>
+                            <td className="lv-mono" style={{ fontWeight: 600 }}>{t.clia2025Limit}</td>
+                            <td style={{ fontSize: '11px' }}>{t.regulatoryShift} ({t.citation})</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="lv-table-wrap">
+                    <table className="lv-table">
+                      <thead>
+                        <tr>
+                          <th>Code</th>
+                          <th>Analyte Name</th>
+                          <th>Section</th>
+                          <th>Acceptance / Mandate</th>
+                          <th>Citation</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(rulebookTab === 'NEWLY_REGULATED'
+                          ? snapshot.clia2025Summary.newlyRegulatedAnalytes
+                          : snapshot.clia2025Summary.removedAnalytes
+                        ).map((entry) => (
+                          <tr key={entry.code}>
+                            <td className="lv-mono" style={{ fontWeight: 700 }}>{entry.code}</td>
+                            <td>{entry.name}</td>
+                            <td className="lv-mono" style={{ fontSize: '11px' }}>{entry.section}</td>
+                            <td style={{ fontSize: '11.5px' }}>{entry.acceptanceCriteria}</td>
+                            <td className="lv-mono" style={{ fontSize: '11px' }}>{entry.citation}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Rolling PT Streaks & History */}
@@ -233,7 +462,7 @@ export function AccreditationReadinessView({
                         <th>Event</th>
                         <th>Score / Req</th>
                         <th>Status</th>
-                        <th>Retain Until</th>
+                        <th>CAPA / Retain</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -252,7 +481,23 @@ export function AccreditationReadinessView({
                           <td>
                             <StatusBadge status={ev.gradingStatus} />
                           </td>
-                          <td className="lv-mono">{ev.retentionUntil}</td>
+                          <td className="lv-mono" style={{ fontSize: '11px' }}>
+                            {ev.linkedCapaKey ? (
+                              onNavigateToCapa ? (
+                                <button
+                                  type="button"
+                                  className="lv-btn lv-btn-sm lv-btn-danger"
+                                  onClick={() => onNavigateToCapa(ev.linkedCapaKey!)}
+                                >
+                                  {ev.linkedCapaKey}
+                                </button>
+                              ) : (
+                                ev.linkedCapaKey
+                              )
+                            ) : (
+                              ev.retentionUntil
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -420,6 +665,7 @@ export function AccreditationReadinessView({
                       <th>Recorded Min / Max</th>
                       <th>Duration</th>
                       <th>Status</th>
+                      <th>Linked CAPA</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -441,6 +687,23 @@ export function AccreditationReadinessView({
                             status={log.excursionFlag ? 'EXCURSION' : 'PASS'}
                             label={log.excursionFlag ? 'EXCURSION' : 'IN RANGE'}
                           />
+                        </td>
+                        <td className="lv-mono" style={{ fontSize: '11px' }}>
+                          {log.linkedCapaKey ? (
+                            onNavigateToCapa ? (
+                              <button
+                                type="button"
+                                className="lv-btn lv-btn-sm lv-btn-danger"
+                                onClick={() => onNavigateToCapa(log.linkedCapaKey!)}
+                              >
+                                {log.linkedCapaKey}
+                              </button>
+                            ) : (
+                              log.linkedCapaKey
+                            )
+                          ) : (
+                            '—'
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -549,6 +812,7 @@ export function AccreditationReadinessView({
                     <th>Elements</th>
                     <th>QSO-25-10-CLIA &amp; Checks</th>
                     <th>Authorization</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -599,11 +863,182 @@ export function AccreditationReadinessView({
                         <td>
                           <StatusBadge status={ev?.authStatus ?? comp.authStatus} />
                         </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="lv-btn lv-btn-sm"
+                            onClick={() => loadCompetencyDraft(comp)}
+                          >
+                            Edit / Remediate
+                          </button>
+                        </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <div className="lv-card">
+            <div className="lv-card-header">
+              <div>
+                <h3 className="lv-card-title">
+                  Record / Remediate Staff Competency ({editingStaffCode})
+                </h3>
+                <p className="lv-card-subtitle">
+                  Validates training-before-testing date sequence, Year-1 6-mo &amp; 12-mo cadences, 6 elements (5 for PPM_PROVIDER), &amp; QSO-25-10-CLIA virtual direct observation eligibility.
+                </p>
+              </div>
+            </div>
+
+            <div className="lv-stack" style={{ gap: '10px' }}>
+              <div className="lv-grid-3col">
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-comp-code">Staff Code (Zero-PHI)</label>
+                  <input
+                    id="lv-comp-code"
+                    className="lv-input lv-mono"
+                    value={editingStaffCode}
+                    onChange={(e) => setEditingStaffCode(e.target.value)}
+                  />
+                </div>
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-comp-name">Display Credential</label>
+                  <input
+                    id="lv-comp-name"
+                    className="lv-input"
+                    value={staffDisplayName}
+                    onChange={(e) => setStaffDisplayName(e.target.value)}
+                  />
+                </div>
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-comp-role">CLIA Role Type</label>
+                  <select
+                    id="lv-comp-role"
+                    className="lv-select lv-mono"
+                    value={staffRole}
+                    onChange={(e) => setStaffRole(e.target.value as StaffRoleType)}
+                  >
+                    <option value="MLS">MLS (6 Elements)</option>
+                    <option value="MLT">MLT (6 Elements)</option>
+                    <option value="TECH_SUPERVISOR">TECH_SUPERVISOR (6 Elements)</option>
+                    <option value="PPM_PROVIDER">PPM_PROVIDER (5 Elements, No El4 Maint)</option>
+                    <option value="POCT_RN_BSN">POCT_RN_BSN (QSO-25-10 Glucometer Eligible)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="lv-grid-3col">
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-comp-platform">Assay / Platform</label>
+                  <input
+                    id="lv-comp-platform"
+                    className="lv-input"
+                    value={staffPlatform}
+                    onChange={(e) => setStaffPlatform(e.target.value)}
+                  />
+                </div>
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-comp-cycle">Cadence Cycle</label>
+                  <select
+                    id="lv-comp-cycle"
+                    className="lv-select lv-mono"
+                    value={staffCycle}
+                    onChange={(e) => setStaffCycle(e.target.value as CompetencyCycleType)}
+                  >
+                    <option value="YEAR1_6MO">YEAR1_6MO (+6 mo from 1st test)</option>
+                    <option value="YEAR1_12MO">YEAR1_12MO (+12 mo from 1st test)</option>
+                    <option value="ANNUAL">ANNUAL (+12 mo annual renewal)</option>
+                  </select>
+                </div>
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-comp-done">Completed Date</label>
+                  <input
+                    id="lv-comp-done"
+                    type="date"
+                    className="lv-input lv-mono"
+                    value={compCompletedDate}
+                    onChange={(e) => setCompCompletedDate(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="lv-grid-2col">
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-comp-train">Initial Training Date</label>
+                  <input
+                    id="lv-comp-train"
+                    type="date"
+                    className="lv-input lv-mono"
+                    value={staffInitTrain}
+                    onChange={(e) => setStaffInitTrain(e.target.value)}
+                  />
+                </div>
+                <div className="lv-field">
+                  <label className="lv-label" htmlFor="lv-comp-first">First Patient Testing Date</label>
+                  <input
+                    id="lv-comp-first"
+                    type="date"
+                    className="lv-input lv-mono"
+                    value={staffFirstTest}
+                    onChange={(e) => setStaffFirstTest(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="lv-actions-row" style={{ flexWrap: 'wrap', gap: '12px', fontSize: '12px' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <input type="checkbox" checked={el1} onChange={(e) => setEl1(e.target.checked)} />
+                  El 1: Direct Observation
+                </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <input type="checkbox" checked={el2} onChange={(e) => setEl2(e.target.checked)} />
+                  El 2: Reporting / Recording
+                </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <input type="checkbox" checked={el3} onChange={(e) => setEl3(e.target.checked)} />
+                  El 3: Records Review
+                </label>
+                {staffRole !== 'PPM_PROVIDER' && (
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                    <input type="checkbox" checked={el4} onChange={(e) => setEl4(e.target.checked)} />
+                    El 4: Instrument Maintenance
+                  </label>
+                )}
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <input type="checkbox" checked={el5} onChange={(e) => setEl5(e.target.checked)} />
+                  El 5: Blind Sample / PT
+                </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <input type="checkbox" checked={el6} onChange={(e) => setEl6(e.target.checked)} />
+                  El 6: Problem Solving
+                </label>
+              </div>
+
+              <div className="lv-actions-row" style={{ flexWrap: 'wrap', gap: '14px', fontSize: '12px' }}>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <input type="checkbox" checked={staffIsPoct} onChange={(e) => setStaffIsPoct(e.target.checked)} />
+                  Ward POCT (ISO 15189 Annex A.4)
+                </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <input type="checkbox" checked={virtualObs} onChange={(e) => setVirtualObs(e.target.checked)} />
+                  Virtual Real-Time Obs (QSO-25-10-CLIA)
+                </label>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <input type="checkbox" checked={assessorQualified} onChange={(e) => setAssessorQualified(e.target.checked)} />
+                  Qualified 42 CFR 493.1449 Assessor
+                </label>
+              </div>
+
+              <button
+                type="button"
+                className="lv-btn lv-btn-primary"
+                disabled={busy || !editingStaffCode.trim()}
+                onClick={handleSaveCompetency}
+              >
+                {busy ? 'Evaluating Competency…' : 'Evaluate & Save CLIA Competency'}
+              </button>
             </div>
           </div>
         </div>

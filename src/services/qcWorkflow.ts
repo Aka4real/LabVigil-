@@ -10,20 +10,27 @@ import {
   evaluateCapaGate,
 } from '../engine/capaGate';
 import {
+  AlternativeAccuracySchedule,
   calculateStatutoryRetentionDate,
+  Clia2025AnalyteEntry,
   evaluatePoctComparability,
   evaluatePtEvent,
   evaluateRollingPtStreak,
+  getAlternativeAccuracySchedule,
   NEWLY_REGULATED_CLIA_2025_ANALYTES,
   PtStreakEvaluation,
   REMOVED_CLIA_2025_ANALYTES,
   requiresBiannualAlternativeAssessment,
+  TIGHTENED_CLIA_2025_LIMITS,
+  TightenedClia2025Limit,
 } from '../engine/clia2025Rulebook';
 import {
+  CompetencyCycleType,
   evaluateEnvironmentalExcursion,
   evaluateStaffCompetency,
   ISO_15189_ANNEX_A_POCT_CLAUSES,
   StaffCompetencyEvaluation,
+  StaffRoleType,
 } from '../engine/competency';
 import { parseIqcCsv } from '../engine/csvParser';
 import {
@@ -42,9 +49,12 @@ import {
   QUALITY_GOAL_PACKS,
 } from '../engine/sigma';
 import {
+  ControlLevelNo,
+  ControlStatsSource,
   CorrectiveActionCode,
   PHI_GUARD_BLOCKED_CODE,
   QualityGoalPackId,
+  RuleMode,
   SigmaEvaluationResult,
   VALID_CORRECTIVE_ACTION_CODES,
   WestgardPolicyConfig,
@@ -57,18 +67,24 @@ import {
   appendAuditEntry,
   CapaLookbackSpecimenRecord,
   CapaRecord,
+  closeControlLimitVersionEffectiveTo,
+  deactivateControlLot,
   EnvSensorLogRecord,
   getAssayByCode,
   getAssayById,
   getCapaByJiraKey,
   getNextQcRunSeq,
+  getStaffCompetencyByCode,
   insertCapaRecord,
+  insertControlLimitVersionsBatch,
+  insertControlLotsBatch,
   insertEnvSensorLogsBatch,
   insertLookbackSpecimensBatch,
   insertLtlvStudiesBatch,
   insertPtEventsBatch,
   insertQcRun,
   insertReagentLotsBatch,
+  insertStaffCompetenciesBatch,
   LabAssayRecord,
   listAllReagentLots,
   listAssays,
@@ -97,6 +113,7 @@ import {
   updateCapaWithOptimisticLock,
   updateLookbackSpecimen,
   updateReagentLotStatus,
+  updateStaffCompetencyById,
 } from '../storage/repo';
 import {
   createCapaIssue,
@@ -279,6 +296,7 @@ export interface SubmitQcRunWorkflowResult {
   readonly verdict: QcRunRecord['verdict'];
   readonly errorCode: 'REPEAT_QC_BLOCKED' | null;
   readonly unlockedByCorrectiveAction: boolean;
+  readonly unverifiedStatsNotice: boolean;
   readonly explanation: string;
   readonly createdCapa: CapaRecord | null;
   readonly jiraIssueCreated: boolean;
@@ -469,6 +487,7 @@ export async function submitQcRunWorkflow(
       verdict: 'BLOCKED_REPEAT',
       errorCode: 'REPEAT_QC_BLOCKED',
       unlockedByCorrectiveAction: false,
+      unverifiedStatsNotice: evaluation.unverifiedStatsNotice,
       explanation: evaluation.explanation,
       createdCapa: null,
       jiraIssueCreated: false,
@@ -614,6 +633,7 @@ export async function submitQcRunWorkflow(
     verdict: evaluation.verdict,
     errorCode: evaluation.errorCode,
     unlockedByCorrectiveAction: evaluation.unlockedByCorrectiveAction,
+    unverifiedStatsNotice: evaluation.unverifiedStatsNotice,
     explanation: evaluation.explanation,
     createdCapa,
     jiraIssueCreated,
@@ -760,6 +780,158 @@ export async function compareAssayGoalPacks(assay: LabAssayRecord): Promise<Sigm
   );
 }
 
+export async function switchAssayRuleModeWorkflow(params: {
+  assayCode: string;
+  ruleMode: RuleMode;
+  actorAccountId: string;
+}): Promise<{ assay: LabAssayRecord }> {
+  const assay = await getAssayByCode(params.assayCode);
+  if (!assay) {
+    throw new Error(`Assay '${params.assayCode}' not found.`);
+  }
+  const activeRules = [...assay.activeRules];
+  if (params.ruleMode === 'CLASSIC_MULTIRULE' && !activeRules.includes('1_2s')) {
+    activeRules.unshift('1_2s');
+  }
+  const nextPolicyVersion = `${assay.goalPack.toLowerCase()}-${params.ruleMode === 'WESTGARD_SIGMA' ? 'sigma' : 'classic'}-v${assay.version + 1}`;
+  const upd = await updateAssayWithOptimisticLock(assay.id, assay.version, {
+    ruleMode: params.ruleMode,
+    activeRules,
+    policyVersion: nextPolicyVersion,
+  });
+  const updated: LabAssayRecord = {
+    ...assay,
+    ruleMode: params.ruleMode,
+    activeRules,
+    policyVersion: nextPolicyVersion,
+    version: upd.newVersion,
+  };
+
+  await appendAuditEntry({
+    eventId: `ev-rm-${assay.id.slice(0, 8)}-${Date.now()}`,
+    actorAccountId: params.actorAccountId,
+    eventType: 'RULE_POLICY_MODE_UPDATED',
+    entityRef: assay.code,
+    payload: { ruleMode: params.ruleMode, policyVersion: nextPolicyVersion },
+  });
+
+  return { assay: updated };
+}
+
+export async function createControlLimitVersionWorkflow(params: {
+  assayCode: string;
+  levelNo: ControlLevelNo;
+  targetMean: number;
+  targetSd: number;
+  statsSource: ControlStatsSource;
+  baselineN: number;
+  newControlLotNumber?: string;
+  materialName?: string;
+  manufacturer?: string;
+  expiryDate?: string;
+  effectiveFromIso?: string;
+  actorAccountId: string;
+}): Promise<{
+  limitVersion: QcControlLimitVersionRecord;
+  controlLot: QcControlLotRecord;
+}> {
+  if (!Number.isFinite(params.targetMean) || !Number.isFinite(params.targetSd) || params.targetSd <= 0) {
+    throw new RangeError('targetMean must be finite and targetSd must be strictly positive.');
+  }
+  if (!Number.isFinite(params.baselineN) || params.baselineN < 1) {
+    throw new RangeError('baselineN must be at least 1.');
+  }
+  assertNoPhi(
+    {
+      newControlLotNumber: params.newControlLotNumber ?? '',
+      materialName: params.materialName ?? '',
+      manufacturer: params.manufacturer ?? '',
+    },
+    'createControlLimitVersion',
+  );
+
+  const assay = await getAssayByCode(params.assayCode);
+  if (!assay) {
+    throw new Error(`Assay '${params.assayCode}' not found.`);
+  }
+
+  const effectiveFrom = normalizeSecondPrecisionIso(params.effectiveFromIso ?? new Date());
+  const [controlLots, limitVersions] = await Promise.all([
+    listControlLotsByAssay(assay.id),
+    listControlLimitVersionsByAssay(assay.id),
+  ]);
+
+  const activeLotsForLevel = controlLots.filter((c) => c.levelNo === params.levelNo && c.isActive);
+  let targetLot = activeLotsForLevel[0] ?? controlLots.find((c) => c.levelNo === params.levelNo);
+
+  const requestedLotNum = params.newControlLotNumber?.trim();
+  if (requestedLotNum && (!targetLot || targetLot.lotNumber !== requestedLotNum)) {
+    for (const oldLot of activeLotsForLevel) {
+      await deactivateControlLot(oldLot.id, effectiveFrom);
+    }
+    const newLot: QcControlLotRecord = {
+      id: randomUUID(),
+      assayId: assay.id,
+      materialName: params.materialName?.trim() || targetLot?.materialName || `${assay.name} Level ${params.levelNo}`,
+      manufacturer: params.manufacturer?.trim() || targetLot?.manufacturer || 'Bio-Rad Sim',
+      levelNo: params.levelNo,
+      lotNumber: requestedLotNum,
+      receivedDate: effectiveFrom.slice(0, 10),
+      expiryDate: params.expiryDate?.trim() || '2028-06-30',
+      activeFrom: effectiveFrom,
+      activeTo: null,
+      isActive: true,
+    };
+    await insertControlLotsBatch([newLot]);
+    targetLot = newLot;
+  }
+
+  if (!targetLot) {
+    throw new Error(`No base control lot found for ${assay.code} Level ${params.levelNo}.`);
+  }
+
+  const openLimitsForLevel = limitVersions.filter(
+    (lv) => lv.levelNo === params.levelNo && (!lv.effectiveTo || lv.effectiveTo === ''),
+  );
+  for (const oldLv of openLimitsForLevel) {
+    await closeControlLimitVersionEffectiveTo(oldLv.id, effectiveFrom);
+  }
+
+  const newLimitVersion: QcControlLimitVersionRecord = {
+    id: randomUUID(),
+    controlLotId: targetLot.id,
+    assayId: assay.id,
+    levelNo: params.levelNo,
+    targetMean: params.targetMean,
+    targetSd: params.targetSd,
+    statsSource: params.statsSource,
+    baselineN: Math.floor(params.baselineN),
+    effectiveFrom,
+    effectiveTo: null,
+    approvedBy: params.actorAccountId,
+    approvedAt: effectiveFrom,
+  };
+  await insertControlLimitVersionsBatch([newLimitVersion]);
+
+  await appendAuditEntry({
+    eventId: `ev-clv-${newLimitVersion.id.slice(0, 8)}-${Date.now()}`,
+    eventTs: effectiveFrom,
+    actorAccountId: params.actorAccountId,
+    eventType: 'CONTROL_LIMIT_VERSION_CREATED',
+    entityRef: `${assay.code}:L${params.levelNo}`,
+    payload: {
+      limitVersionId: newLimitVersion.id,
+      controlLotNumber: targetLot.lotNumber,
+      targetMean: newLimitVersion.targetMean,
+      targetSd: newLimitVersion.targetSd,
+      statsSource: newLimitVersion.statsSource,
+      baselineN: newLimitVersion.baselineN,
+    },
+  });
+
+  return { limitVersion: newLimitVersion, controlLot: targetLot };
+}
+
 export async function importCsvIqcWorkflow(params: {
   assayCode: string;
   csvText: string;
@@ -782,14 +954,47 @@ export async function importCsvIqcWorkflow(params: {
     };
   }
 
-  const results: SubmitQcRunWorkflowResult[] = [];
+  const assay = await getAssayByCode(params.assayCode);
+  if (!assay) {
+    throw new Error(`Assay '${params.assayCode}' not found.`);
+  }
+  const lots = await listReagentLotsByAssay(assay.id);
+  const lotByNumber = new Map(lots.map((l) => [l.lotNumber.trim().toUpperCase(), l.id]));
+
+  const resolvedLots: Array<string | undefined> = [];
   for (const row of parsed.rows) {
+    if (row.reagentLotNumber) {
+      const matchedId = lotByNumber.get(row.reagentLotNumber.trim().toUpperCase());
+      if (!matchedId) {
+        return {
+          imported: false,
+          errorCode: 'CSV_VALIDATION_FAILED',
+          errors: [
+            {
+              rowNumber: row.rowNumber,
+              code: 'INVALID_HEADER',
+              message: `Unknown reagent_lot_number '${row.reagentLotNumber}' for assay ${assay.code}.`,
+            },
+          ],
+          results: [],
+        };
+      }
+      resolvedLots.push(matchedId);
+    } else {
+      resolvedLots.push(undefined);
+    }
+  }
+
+  const results: SubmitQcRunWorkflowResult[] = [];
+  for (let i = 0; i < parsed.rows.length; i += 1) {
+    const row = parsed.rows[i]!;
     const res = await submitQcRunWorkflow({
       assayCode: params.assayCode,
       l1Value: row.l1Value,
       l2Value: row.l2Value,
       l3Value: row.l3Value ?? null,
       runTimestamp: row.runTimestamp,
+      reagentLotId: resolvedLots[i],
       actorAccountId: params.actorAccountId,
       projectKey: params.projectKey,
     });
@@ -1165,11 +1370,14 @@ export async function recordPtEventWorkflow(params: {
   eventDate: string;
   scorePct: number;
   attestationSigned?: boolean;
+  projectKey?: string;
   actorAccountId: string;
 }): Promise<{
   event: PtEventRecord;
   streak: PtStreakEvaluation;
   requiresBiannualAlternativeCheck: boolean;
+  alternativeSchedule: AlternativeAccuracySchedule;
+  createdCapa: CapaRecord | null;
 }> {
   assertNoPhi(
     { providerName: params.providerName, eventCode: params.eventCode },
@@ -1193,6 +1401,19 @@ export async function recordPtEventWorkflow(params: {
     { eventDate: evalRes.eventDate, gradingStatus: evalRes.gradingStatus },
   ]);
 
+  let createdCapa: CapaRecord | null = null;
+  if (streak.unsuccessfulPtEscalation) {
+    const capaRes = await createLinkedCapaWorkflow({
+      assay,
+      sourceType: 'PT_FAIL',
+      summary: `[LabVigil CAPA] ${normalizedCode} Unsuccessful CLIA PT Escalation (${streak.unsatisfactoryInLast3}/3 unsatisfactory through ${evalRes.eventCode})`,
+      contributingClues: [streak.summary],
+      projectKey: params.projectKey,
+      actorAccountId: params.actorAccountId,
+    });
+    createdCapa = capaRes.capa;
+  }
+
   const record: PtEventRecord = {
     id: randomUUID(),
     assayId: assayIdKey,
@@ -1204,7 +1425,7 @@ export async function recordPtEventWorkflow(params: {
     gradingStatus: evalRes.gradingStatus,
     attestationSigned: Boolean(params.attestationSigned),
     unsuccessfulStreakFlag: streak.unsuccessfulPtEscalation,
-    linkedCapaKey: null,
+    linkedCapaKey: createdCapa?.jiraIssueKey ?? null,
     retentionUntil: evalRes.retentionUntil,
   };
 
@@ -1218,6 +1439,7 @@ export async function recordPtEventWorkflow(params: {
       scorePct: record.scorePct,
       gradingStatus: record.gradingStatus,
       unsuccessfulPtEscalation: streak.unsuccessfulPtEscalation,
+      linkedCapaKey: record.linkedCapaKey,
       retentionUntil: record.retentionUntil,
     },
   });
@@ -1226,6 +1448,8 @@ export async function recordPtEventWorkflow(params: {
     event: record,
     streak,
     requiresBiannualAlternativeCheck: requiresBiannualAlternativeAssessment(normalizedCode),
+    alternativeSchedule: getAlternativeAccuracySchedule(normalizedCode, evalRes.eventDate),
+    createdCapa,
   };
 }
 
@@ -1239,14 +1463,35 @@ export async function recordEnvReadingWorkflow(params: {
   recordedMaxC: number;
   recordedCurrC: number;
   durationMinutes?: number;
+  projectKey?: string;
   actorAccountId: string;
 }): Promise<{
   log: EnvSensorLogRecord;
   quarantinedCount: number;
+  createdCapa: CapaRecord | null;
 }> {
   assertNoPhi({ storageUnitId: params.storageUnitId, unitName: params.unitName }, 'envReading');
   const evalRes = evaluateEnvironmentalExcursion(params);
   const nowIso = normalizeSecondPrecisionIso(new Date());
+
+  let quarantinedCount = 0;
+  if (evalRes.shouldQuarantineStoredLots) {
+    const qRes = await quarantineReagentLotsByStorageUnit(params.storageUnitId.trim());
+    quarantinedCount = qRes.affectedRows;
+  }
+
+  let createdCapa: CapaRecord | null = null;
+  if (evalRes.excursionDetected) {
+    const capaRes = await createLinkedCapaWorkflow({
+      assay: null,
+      sourceType: 'TEMP_EXCURSION',
+      summary: `[LabVigil CAPA] Cold-Chain Excursion on ${params.storageUnitId.trim()} (${params.recordedMinC}°C–${params.recordedMaxC}°C vs ${params.minLimitC}°C–${params.maxLimitC}°C)`,
+      contributingClues: [evalRes.summary],
+      projectKey: params.projectKey,
+      actorAccountId: params.actorAccountId,
+    });
+    createdCapa = capaRes.capa;
+  }
 
   const log: EnvSensorLogRecord = {
     id: randomUUID(),
@@ -1261,16 +1506,10 @@ export async function recordEnvReadingWorkflow(params: {
     excursionFlag: evalRes.excursionDetected,
     durationMinutes: params.durationMinutes ?? 0,
     loggedAt: nowIso,
-    linkedCapaKey: null,
+    linkedCapaKey: createdCapa?.jiraIssueKey ?? null,
   };
 
   await insertEnvSensorLogsBatch([log]);
-
-  let quarantinedCount = 0;
-  if (evalRes.shouldQuarantineStoredLots) {
-    const qRes = await quarantineReagentLotsByStorageUnit(log.storageUnitId);
-    quarantinedCount = qRes.affectedRows;
-  }
 
   await appendAuditEntry({
     eventId: `ev-env-${log.id.slice(0, 8)}-${Date.now()}`,
@@ -1283,10 +1522,127 @@ export async function recordEnvReadingWorkflow(params: {
       recordedMaxC: log.recordedMaxC,
       excursionFlag: log.excursionFlag,
       quarantinedCount,
+      linkedCapaKey: log.linkedCapaKey,
     },
   });
 
-  return { log, quarantinedCount };
+  return { log, quarantinedCount, createdCapa };
+}
+
+export async function recordStaffCompetencyWorkflow(params: {
+  staffCode: string;
+  staffDisplayName?: string;
+  roleType: StaffRoleType;
+  assayOrPlatform: string;
+  isPoct: boolean;
+  firstTestingDate: string;
+  initialTrainingDate: string;
+  cycleType: CompetencyCycleType;
+  el1DirectObs: boolean;
+  el2Reporting: boolean;
+  el3RecordsReview: boolean;
+  el4MaintObs: boolean;
+  el5BlindPt: boolean;
+  el6ProblemSolving: boolean;
+  virtualObsUsed: boolean;
+  assessorQualified: boolean;
+  completedDate?: string | null;
+  dueDateOverride?: string | null;
+  actorAccountId: string;
+}): Promise<{
+  record: StaffCompetencyRecord;
+  evaluation: StaffCompetencyEvaluation;
+}> {
+  assertNoPhi(
+    {
+      staffCode: params.staffCode,
+      staffDisplayName: params.staffDisplayName ?? '',
+      assayOrPlatform: params.assayOrPlatform,
+    },
+    'recordStaffCompetency',
+  );
+
+  const asOfDate = new Date().toISOString().slice(0, 10);
+  const existing = await getStaffCompetencyByCode(params.staffCode.trim());
+  const evalRes = evaluateStaffCompetency(
+    {
+      staffCode: params.staffCode.trim(),
+      roleType: params.roleType,
+      assayOrPlatform: params.assayOrPlatform.trim(),
+      isPoct: params.isPoct,
+      firstTestingDate: params.firstTestingDate,
+      initialTrainingDate: params.initialTrainingDate,
+      cycleType: params.cycleType,
+      el1DirectObs: params.el1DirectObs,
+      el2Reporting: params.el2Reporting,
+      el3RecordsReview: params.el3RecordsReview,
+      el4MaintObs: params.el4MaintObs,
+      el5BlindPt: params.el5BlindPt,
+      el6ProblemSolving: params.el6ProblemSolving,
+      virtualObsUsed: params.virtualObsUsed,
+      assessorQualified: params.assessorQualified,
+      completedDate: params.completedDate ?? null,
+      dueDateOverride: params.dueDateOverride ?? existing?.dueDate ?? null,
+    },
+    asOfDate,
+  );
+
+  const nextDue =
+    evalRes.authStatus === 'AUTHORIZED' && params.completedDate
+      ? (() => {
+          const d = new Date(params.completedDate);
+          if (!Number.isNaN(d.getTime())) {
+            const yr = new Date(Date.UTC(d.getUTCFullYear() + 1, d.getUTCMonth(), d.getUTCDate()));
+            return yr.toISOString().slice(0, 10);
+          }
+          return evalRes.computedDueDate;
+        })()
+      : evalRes.computedDueDate;
+
+  const record: StaffCompetencyRecord = {
+    id: existing?.id ?? randomUUID(),
+    staffCode: params.staffCode.trim(),
+    staffDisplayName: params.staffDisplayName?.trim() || existing?.staffDisplayName || params.staffCode.trim(),
+    roleType: params.roleType,
+    assayOrPlatform: params.assayOrPlatform.trim(),
+    isPoct: params.isPoct,
+    firstTestingDate: params.firstTestingDate,
+    initialTrainingDate: params.initialTrainingDate,
+    cycleType: params.cycleType,
+    el1DirectObs: params.el1DirectObs,
+    el2Reporting: params.el2Reporting,
+    el3RecordsReview: params.el3RecordsReview,
+    el4MaintObs: params.el4MaintObs,
+    el5BlindPt: params.el5BlindPt,
+    el6ProblemSolving: params.el6ProblemSolving,
+    virtualObsUsed: params.virtualObsUsed,
+    assessorQualified: params.assessorQualified,
+    dueDate: nextDue,
+    completedDate: params.completedDate ?? null,
+    authStatus: evalRes.authStatus,
+  };
+
+  if (existing) {
+    await updateStaffCompetencyById(existing.id, record);
+  } else {
+    await insertStaffCompetenciesBatch([record]);
+  }
+
+  await appendAuditEntry({
+    eventId: `ev-cmp-${record.id.slice(0, 8)}-${Date.now()}`,
+    actorAccountId: params.actorAccountId,
+    eventType: 'COMPETENCY_ASSESSMENT_LOGGED',
+    entityRef: record.staffCode,
+    payload: {
+      roleType: record.roleType,
+      completedElements: evalRes.completedElementCount,
+      requiredElements: evalRes.requiredElementCount,
+      authStatus: record.authStatus,
+      dueDate: record.dueDate,
+    },
+  });
+
+  return { record, evaluation: { ...evalRes, computedDueDate: nextDue } };
 }
 
 export interface FullComplianceSnapshot {
@@ -1305,6 +1661,9 @@ export interface FullComplianceSnapshot {
   readonly clia2025Summary: {
     readonly newlyRegulatedCount: number;
     readonly removedCount: number;
+    readonly newlyRegulatedAnalytes: readonly Clia2025AnalyteEntry[];
+    readonly removedAnalytes: readonly Clia2025AnalyteEntry[];
+    readonly tightenedLimits: readonly TightenedClia2025Limit[];
   };
   readonly envLogs: EnvSensorLogRecord[];
   readonly staffCompetencies: StaffCompetencyRecord[];
@@ -1444,6 +1803,9 @@ export async function loadWorkspaceSnapshot(): Promise<FullComplianceSnapshot> {
     clia2025Summary: {
       newlyRegulatedCount: NEWLY_REGULATED_CLIA_2025_ANALYTES.length,
       removedCount: REMOVED_CLIA_2025_ANALYTES.length,
+      newlyRegulatedAnalytes: NEWLY_REGULATED_CLIA_2025_ANALYTES,
+      removedAnalytes: REMOVED_CLIA_2025_ANALYTES,
+      tightenedLimits: TIGHTENED_CLIA_2025_LIMITS,
     },
     envLogs,
     staffCompetencies,

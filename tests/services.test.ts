@@ -298,8 +298,14 @@ import { publishCapaEvidencePage } from '../src/services/confluenceClient';
 import { buildCapaEvidencePack } from '../src/services/evidencePack';
 import {
   adjudicateLookbackSpecimenWorkflow,
+  createControlLimitVersionWorkflow,
+  importCsvIqcWorkflow,
   logCorrectiveActionWorkflow,
+  recordEnvReadingWorkflow,
+  recordPtEventWorkflow,
+  recordStaffCompetencyWorkflow,
   submitQcRunWorkflow,
+  switchAssayRuleModeWorkflow,
   updateCapaInvestigationWorkflow,
 } from '../src/services/qcWorkflow';
 import { seedDemoData } from '../src/services/seeder';
@@ -308,7 +314,11 @@ import {
   getAssayByCode,
   getCapaByJiraKey,
   listAuditLedger,
+  listControlLimitVersionsByAssay,
+  listControlLotsByAssay,
   listLookbackSpecimensByCapaId,
+  listQcRunsByAssay,
+  listStaffCompetencies,
 } from '../src/storage/repo';
 
 describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router & Judge Flows', () => {
@@ -557,6 +567,238 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
       );
       expect(r8.ok).toBe(true);
       expect((r8.noteEnvelope as { untrustedDataOnly: boolean }).untrustedDataOnly).toBe(true);
+    });
+  });
+
+  describe('Newly wired clinical workflows (CSV lot mapping, Control Limit versioning, Rule Mode, PT/Env CAPA, Competency)', () => {
+    it('resolves reagent_lot_number during CSV IQC import and rejects unknown lot numbers', async () => {
+      const hba1c = (await getAssayByCode('HBA1C'))!;
+      const goodCsv = [
+        'run_timestamp,l1_value,l2_value,l3_value,reagent_lot_number,operator_note',
+        '2026-12-10T10:00:00Z,6.01,9.50,,LOT-HBA1C-04,Daily CSV lot test',
+      ].join('\n');
+
+      const imported = await importCsvIqcWorkflow({
+        assayCode: 'HBA1C',
+        csvText: goodCsv,
+        actorAccountId: 'acc-csv',
+        projectKey: 'LAB',
+      });
+      expect(imported.imported).toBe(true);
+      expect(imported.results).toHaveLength(1);
+      expect(imported.results[0]!.run.reagentLotId).toBeTruthy();
+      expect((await listQcRunsByAssay(hba1c.id)).some((r) => r.id === imported.results[0]!.run.id)).toBe(true);
+
+      const badLotCsv = [
+        'run_timestamp,l1_value,l2_value,l3_value,reagent_lot_number,operator_note',
+        '2026-12-10T10:05:00Z,6.01,9.50,,LOT-DOES-NOT-EXIST,Bad lot test',
+      ].join('\n');
+      const rejected = await importCsvIqcWorkflow({
+        assayCode: 'HBA1C',
+        csvText: badLotCsv,
+        actorAccountId: 'acc-csv',
+      });
+      expect(rejected.imported).toBe(false);
+      expect(rejected.errorCode).toBe('CSV_VALIDATION_FAILED');
+      expect(rejected.errors[0]!.message).toContain('LOT-DOES-NOT-EXIST');
+    });
+
+    it('creates temporal control limit versions without mutating historical Z-scores, flags MFR_UNVERIFIED runs, and switches ruleMode', async () => {
+      const glu = (await getAssayByCode('GLU'))!;
+      const historicalBefore = (await listQcRunsByAssay(glu.id)).map((r) => ({ id: r.id, l1Z: r.l1Z }));
+      expect(historicalBefore.length).toBeGreaterThan(0);
+
+      const created = await createControlLimitVersionWorkflow({
+        assayCode: 'GLU',
+        levelNo: 1,
+        targetMean: 105.0,
+        targetSd: 3.0,
+        statsSource: 'MFR_UNVERIFIED',
+        baselineN: 10,
+        newControlLotNumber: 'QC-GLU-UNVER-99',
+        actorAccountId: 'sup-patel',
+      });
+      expect(created.controlLot.lotNumber).toBe('QC-GLU-UNVER-99');
+      expect(created.limitVersion.statsSource).toBe('MFR_UNVERIFIED');
+
+      const allLots = await listControlLotsByAssay(glu.id);
+      const l1Lots = allLots.filter((l) => l.levelNo === 1);
+      expect(l1Lots.some((l) => !l.isActive)).toBe(true);
+      expect(l1Lots.some((l) => l.lotNumber === 'QC-GLU-UNVER-99' && l.isActive)).toBe(true);
+
+      const allVersions = await listControlLimitVersionsByAssay(glu.id);
+      const closedL1Versions = allVersions.filter((v) => v.levelNo === 1 && v.effectiveTo !== null);
+      expect(closedL1Versions.length).toBeGreaterThan(0);
+
+      // Historical Z-scores remain untouched
+      const historicalAfter = (await listQcRunsByAssay(glu.id)).slice(0, historicalBefore.length);
+      expect(historicalAfter.map((r) => ({ id: r.id, l1Z: r.l1Z }))).toEqual(historicalBefore);
+
+      // New run evaluates against 105.0/3.0 and surfaces unverifiedStatsNotice
+      const nextRun = await submitQcRunWorkflow({
+        assayCode: 'GLU',
+        l1Value: 106.5,
+        l2Value: 240.0,
+        actorAccountId: 'tech-1',
+      });
+      expect(nextRun.run.l1Z).toBe(0.5);
+      expect(nextRun.unverifiedStatsNotice).toBe(true);
+
+      // RuleMode switch via resolver & workflow
+      const defs = uiResolver as unknown as Record<string, (req?: unknown) => Promise<Record<string, unknown>>>;
+      const modeRes = await defs.switchRuleMode!({
+        payload: { assayCode: 'GLU', ruleMode: 'WESTGARD_SIGMA' },
+        context: { accountId: 'sup-patel' },
+      });
+      expect(modeRes.ok).toBe(true);
+      const directModeRes = await switchAssayRuleModeWorkflow({
+        assayCode: 'GLU',
+        ruleMode: 'CLASSIC_MULTIRULE',
+        actorAccountId: 'sup-patel',
+      });
+      expect(directModeRes.assay.ruleMode).toBe('CLASSIC_MULTIRULE');
+      expect((await listAuditLedger()).some((e) => e.eventType === 'RULE_POLICY_MODE_UPDATED')).toBe(true);
+    });
+
+    it('auto-creates PT_FAIL and TEMP_EXCURSION CAPAs and schedules 6-month alternative checks for removed analytes', async () => {
+      // Removed CMS-3355-F analyte -> biannual 6-month schedule
+      const ldRes = await recordPtEventWorkflow({
+        assayCode: 'LDH_ISOENZYMES',
+        providerName: 'CAP Alternative Split',
+        eventCode: 'ALT-2026-Q4',
+        eventDate: '2026-06-01',
+        scorePct: 100,
+        attestationSigned: true,
+        projectKey: 'LAB',
+        actorAccountId: 'acc-1',
+      });
+      expect(ldRes.requiresBiannualAlternativeCheck).toBe(true);
+      expect(ldRes.alternativeSchedule.required).toBe(true);
+      expect(ldRes.alternativeSchedule.cadenceMonths).toBe(6);
+      expect(ldRes.alternativeSchedule.nextDueDate).toBe('2026-12-01');
+
+      // 2 consecutive unsatisfactory PT events trigger PT_FAIL CAPA
+      await recordPtEventWorkflow({
+        assayCode: 'GLU',
+        providerName: 'CAP Survey',
+        eventCode: 'CAP-GLU-FAIL-1',
+        eventDate: '2026-11-01',
+        scorePct: 40,
+        attestationSigned: true,
+        projectKey: 'LAB',
+        actorAccountId: 'acc-1',
+      });
+      const ptEsc = await recordPtEventWorkflow({
+        assayCode: 'GLU',
+        providerName: 'CAP Survey',
+        eventCode: 'CAP-GLU-FAIL-2',
+        eventDate: '2026-12-01',
+        scorePct: 50,
+        attestationSigned: true,
+        projectKey: 'LAB',
+        actorAccountId: 'acc-1',
+      });
+      expect(ptEsc.streak.unsuccessfulPtEscalation).toBe(true);
+      expect(ptEsc.createdCapa).not.toBeNull();
+      expect(ptEsc.createdCapa!.sourceType).toBe('PT_FAIL');
+      expect(ptEsc.event.linkedCapaKey).toBe(ptEsc.createdCapa!.jiraIssueKey);
+
+      // Cold-chain excursion auto-creates TEMP_EXCURSION CAPA and quarantines active unit lots
+      const envRes = await recordEnvReadingWorkflow({
+        storageUnitId: 'FRIDGE-CHEM-01',
+        unitName: 'Chemistry Primary Reagent Fridge 01',
+        unitType: 'FRIDGE_2_8',
+        minLimitC: 2.0,
+        maxLimitC: 8.0,
+        recordedMinC: 3.0,
+        recordedMaxC: 11.4,
+        recordedCurrC: 10.2,
+        durationMinutes: 65,
+        projectKey: 'LAB',
+        actorAccountId: 'acc-1',
+      });
+      expect(envRes.log.excursionFlag).toBe(true);
+      expect(envRes.quarantinedCount).toBeGreaterThanOrEqual(1);
+      expect(envRes.createdCapa).not.toBeNull();
+      expect(envRes.createdCapa!.sourceType).toBe('TEMP_EXCURSION');
+      expect(envRes.log.linkedCapaKey).toBe(envRes.createdCapa!.jiraIssueKey);
+    });
+
+    it('remediates CLIA 6-element competency, enforces PPM 5-element rule, and catches training-after-testing violations', async () => {
+      const defs = uiResolver as unknown as Record<string, (req?: unknown) => Promise<Record<string, unknown>>>;
+      const remRes = await defs.recordStaffCompetency!({
+        payload: {
+          staffCode: 'STF-MLS-02',
+          staffDisplayName: 'A. Patel, MLS(ASCP)',
+          roleType: 'MLS',
+          assayOrPlatform: 'Roche Cobas Chemistry & HPLC',
+          isPoct: false,
+          firstTestingDate: '2026-06-01',
+          initialTrainingDate: '2026-05-25',
+          cycleType: 'YEAR1_6MO',
+          el1DirectObs: true,
+          el2Reporting: true,
+          el3RecordsReview: true,
+          el4MaintObs: true,
+          el5BlindPt: true,
+          el6ProblemSolving: true,
+          virtualObsUsed: false,
+          assessorQualified: true,
+          completedDate: '2026-12-20',
+        },
+        context: { accountId: 'sup-patel' },
+      });
+      expect(remRes.ok).toBe(true);
+      expect((remRes.evaluation as { authStatus: string }).authStatus).toBe('AUTHORIZED');
+
+      const allComp = await listStaffCompetencies();
+      const patel = allComp.find((c) => c.staffCode === 'STF-MLS-02');
+      expect(patel?.authStatus).toBe('AUTHORIZED');
+
+      const ppmRes = await recordStaffCompetencyWorkflow({
+        staffCode: 'STF-PPM-TEST',
+        staffDisplayName: 'Clinician PPM',
+        roleType: 'PPM_PROVIDER',
+        assayOrPlatform: 'Wet Mount / KOH Microscopy',
+        isPoct: false,
+        firstTestingDate: '2026-06-15',
+        initialTrainingDate: '2026-06-10',
+        cycleType: 'ANNUAL',
+        el1DirectObs: true,
+        el2Reporting: true,
+        el3RecordsReview: true,
+        el4MaintObs: false,
+        el5BlindPt: true,
+        el6ProblemSolving: true,
+        virtualObsUsed: false,
+        assessorQualified: true,
+        completedDate: '2026-12-10',
+        actorAccountId: 'sup-patel',
+      });
+      expect(ppmRes.evaluation.requiredElementCount).toBe(5);
+      expect(ppmRes.evaluation.authStatus).toBe('AUTHORIZED');
+
+      const badTrainSeq = await recordStaffCompetencyWorkflow({
+        staffCode: 'STF-BAD-TRAIN',
+        roleType: 'MLS',
+        assayOrPlatform: 'GLU',
+        isPoct: false,
+        firstTestingDate: '2026-06-01',
+        initialTrainingDate: '2026-06-05',
+        cycleType: 'YEAR1_6MO',
+        el1DirectObs: true,
+        el2Reporting: true,
+        el3RecordsReview: true,
+        el4MaintObs: true,
+        el5BlindPt: true,
+        el6ProblemSolving: true,
+        virtualObsUsed: false,
+        assessorQualified: true,
+        completedDate: '2026-12-10',
+        actorAccountId: 'sup-patel',
+      });
+      expect(badTrainSeq.evaluation.trainingPrecedesTesting).toBe(false);
+      expect(badTrainSeq.evaluation.authStatus).toBe('OVERDUE_HOLD');
     });
   });
 });

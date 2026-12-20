@@ -6,7 +6,7 @@ export type ControlStatsSource = 'LAB_20PT' | 'MFR_UNVERIFIED';
 
 export type ControlLevelNo = 1 | 2 | 3;
 
-export type RuleMode = 'CLASSIC_WITH_1_2S_WARN' | 'WESTGARD_SIGMA';
+export type RuleMode = 'CLASSIC_MULTIRULE' | 'WESTGARD_SIGMA';
 
 export type QcVerdict = 'ACCEPT' | 'WARNING' | 'REJECT' | 'BLOCKED_REPEAT';
 
@@ -432,6 +432,33 @@ export interface AuditChainVerificationResult {
   reason: string;
 }
 
+export interface Clia2025AnalyteEntry {
+  code: string;
+  name: string;
+  section: string;
+  status: 'NEWLY_REGULATED' | 'REMOVED' | 'BLOOD_BANK_100_PCT';
+  citation: string;
+  acceptanceCriteria: string;
+}
+
+export interface TightenedClia2025Limit {
+  code: string;
+  name: string;
+  specialty: string;
+  legacyLimit: string;
+  clia2025Limit: string;
+  regulatoryShift: string;
+  citation: string;
+}
+
+export interface AlternativeAccuracySchedule {
+  analyteCode: string;
+  required: boolean;
+  cadenceMonths: number;
+  nextDueDate: string | null;
+  citation: string;
+}
+
 export interface FullComplianceSnapshot {
   assays: LabAssayRecord[];
   goalPackComparisons: Record<string, SigmaEvaluationResult[]>;
@@ -448,6 +475,9 @@ export interface FullComplianceSnapshot {
   clia2025Summary: {
     newlyRegulatedCount: number;
     removedCount: number;
+    newlyRegulatedAnalytes: Clia2025AnalyteEntry[];
+    removedAnalytes: Clia2025AnalyteEntry[];
+    tightenedLimits: TightenedClia2025Limit[];
   };
   envLogs: EnvSensorLogRecord[];
   staffCompetencies: StaffCompetencyRecord[];
@@ -466,6 +496,7 @@ export interface SubmitQcRunResponse {
   verdict: QcVerdict;
   errorCode: 'REPEAT_QC_BLOCKED' | null;
   unlockedByCorrectiveAction: boolean;
+  unverifiedStatsNotice?: boolean;
   explanation: string;
   createdCapa: CapaRecord | null;
   jiraIssueCreated: boolean;

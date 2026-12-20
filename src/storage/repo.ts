@@ -1126,6 +1126,26 @@ export async function insertControlLimitVersionsBatch(
   return batchInsert('qc_control_limit_versions', QC_CONTROL_LIMIT_VERSIONS_COLUMNS, rows, options);
 }
 
+export async function deactivateControlLot(
+  controlLotId: string,
+  activeToIso: string,
+): Promise<UpdateQueryResponse> {
+  return executeDml(
+    'UPDATE `qc_control_lots` SET `is_active` = 0, `active_to` = ? WHERE `id` = ?',
+    [toMySqlDateTime(activeToIso), controlLotId],
+  );
+}
+
+export async function closeControlLimitVersionEffectiveTo(
+  limitVersionId: string,
+  effectiveToIso: string,
+): Promise<UpdateQueryResponse> {
+  return executeDml(
+    'UPDATE `qc_control_limit_versions` SET `effective_to` = ? WHERE `id` = ?',
+    [toMySqlDateTime(effectiveToIso), limitVersionId],
+  );
+}
+
 // ============================================================================
 // 4. qc_runs
 // ============================================================================
@@ -1502,6 +1522,46 @@ export async function insertStaffCompetenciesBatch(
     p.authStatus,
   ]);
   return batchInsert('staff_competencies', STAFF_COMPETENCIES_COLUMNS, rows, options);
+}
+
+export async function getStaffCompetencyByCode(
+  staffCode: string,
+): Promise<StaffCompetencyRecord | null> {
+  const rows = await queryRows<RawRow>(
+    'SELECT * FROM `staff_competencies` WHERE staff_code = ? LIMIT 1',
+    [staffCode.trim()],
+  );
+  return rows[0] ? mapStaffCompetencyRow(rows[0]) : null;
+}
+
+export async function updateStaffCompetencyById(
+  id: string,
+  p: StaffCompetencyRecord,
+): Promise<UpdateQueryResponse> {
+  return executeDml(
+    'UPDATE `staff_competencies` SET `staff_display_name` = ?, `role_type` = ?, `assay_or_platform` = ?, `is_poct` = ?, `first_testing_date` = ?, `initial_training_date` = ?, `cycle_type` = ?, `el1_direct_obs` = ?, `el2_reporting` = ?, `el3_records_review` = ?, `el4_maint_obs` = ?, `el5_blind_pt` = ?, `el6_problem_solving` = ?, `virtual_obs_used` = ?, `assessor_qualified` = ?, `due_date` = ?, `completed_date` = ?, `auth_status` = ? WHERE `id` = ?',
+    [
+      p.staffDisplayName,
+      p.roleType,
+      p.assayOrPlatform,
+      toTinyInt(p.isPoct),
+      toMySqlDate(p.firstTestingDate),
+      toMySqlDate(p.initialTrainingDate),
+      p.cycleType,
+      toTinyInt(p.el1DirectObs),
+      toTinyInt(p.el2Reporting),
+      toTinyInt(p.el3RecordsReview),
+      toTinyInt(p.el4MaintObs),
+      toTinyInt(p.el5BlindPt),
+      toTinyInt(p.el6ProblemSolving),
+      toTinyInt(p.virtualObsUsed),
+      toTinyInt(p.assessorQualified),
+      toMySqlDate(p.dueDate),
+      p.completedDate ? toMySqlDate(p.completedDate) : null,
+      p.authStatus,
+      id,
+    ],
+  );
 }
 
 // ============================================================================

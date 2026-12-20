@@ -390,6 +390,7 @@ export function App() {
             <AccreditationReadinessView
               snapshot={snapshot}
               onSnapshotChanged={loadSnapshotOnly}
+              onNavigateToCapa={navigateToCapa}
             />
           )}
 

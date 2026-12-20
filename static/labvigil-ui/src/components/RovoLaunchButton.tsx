@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { copyTextToClipboard, launchRovoDirector } from '../api';
+import { launchRovoDirector } from '../api';
+import { copyTextToClipboard } from '../browserActions';
 
 interface RovoLaunchButtonProps {
   label?: string;
