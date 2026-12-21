@@ -1036,6 +1036,140 @@ resolver.define('searchJiraUsers', async (req) => {
   }
 });
 
+// ============================================================================
+// M2: Departments, Equipment, Slots, Events, Panels, Presets & Bulk CSV Import
+// ============================================================================
+
+async function importCatalog() {
+  return import('./services/catalogService');
+}
+
+resolver.define('listStarterPresets', async () => {
+  const cat = await importCatalog();
+  return { ok: true, presets: cat.STARTER_CATALOG_PRESETS };
+});
+
+resolver.define('listCatalogOverview', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cat = await importCatalog();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    await cat.ensureDefaultDepartments(p.labId, actor);
+    const [departments, instruments, panels, analytes, events] = await Promise.all([
+      cat.listDepartments(p.labId, actor),
+      cat.listInstruments(p.labId, actor),
+      cat.listPanels(p.labId, actor),
+      cat.listAnalytes(p.labId, actor),
+      cat.listInstrumentEvents(p.labId, actor),
+    ]);
+    return { ok: true, departments, instruments, panels, analytes, events };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('registerInstrument', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cat = await importCatalog();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof cat.registerInstrument>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const instrument = await cat.registerInstrument({ ...p, actor });
+    return { ok: true, instrument };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('updateInstrumentStatus', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cat = await importCatalog();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof cat.updateInstrumentStatus>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await cat.updateInstrumentStatus({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('logInstrumentEvent', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cat = await importCatalog();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof cat.logInstrumentEvent>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const event = await cat.logInstrumentEvent({ ...p, actor });
+    return { ok: true, event };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('cloneStarterPreset', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cat = await importCatalog();
+    const p = (req?.payload ?? {}) as { labId: string; presetKey: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await cat.cloneStarterPreset({ labId: p.labId, actor, presetKey: p.presetKey });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('getBulkCsvTemplate', async (req) => {
+  const cat = await importCatalog();
+  const p = (req?.payload ?? {}) as { entity: Parameters<typeof cat.getBulkCsvTemplate>[0] };
+  return { ok: true, ...cat.getBulkCsvTemplate(p.entity) };
+});
+
+resolver.define('previewBulkCsvImport', async (req) => {
+  const cat = await importCatalog();
+  const p = (req?.payload ?? {}) as { entity: Parameters<typeof cat.previewBulkCsvImport>[0]; csvText: string };
+  return { ok: true, preview: cat.previewBulkCsvImport(p.entity, String(p.csvText ?? '')) };
+});
+
+resolver.define('confirmBulkCsvImport', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cat = await importCatalog();
+    const p = (req?.payload ?? {}) as { labId: string; entity: Parameters<typeof cat.confirmBulkCsvImport>[0]['entity']; csvText: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await cat.confirmBulkCsvImport({ labId: p.labId, actor, entity: p.entity, csvText: String(p.csvText ?? '') });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**

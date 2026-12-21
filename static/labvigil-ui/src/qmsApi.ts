@@ -122,4 +122,14 @@ export const qmsApi = {
     callQms<{ ok: true; configured: true }>('setSignoffPin', { labId, pin }),
   searchJiraUsers: (query: string) =>
     callQms<{ ok: true; users: Array<{ accountId: string; displayName: string }> }>('searchJiraUsers', { query }),
+  // M2
+  listStarterPresets: () => callQms<{ ok: true; presets: Array<{ key: string; name: string; manufacturer: string; model: string; type: string; department: string; note: string; panels: Array<{ code: string; name: string }>; analytes: Array<{ code: string; name: string; unit: string; isCalculated: boolean }> }> }>('listStarterPresets'),
+  listCatalogOverview: (labId: string) => callQms<{ ok: true; departments: Record<string, unknown>[]; instruments: Record<string, unknown>[]; panels: Record<string, unknown>[]; analytes: Record<string, unknown>[]; events: Record<string, unknown>[] }>('listCatalogOverview', { labId }),
+  registerInstrument: (payload: Record<string, unknown>) => callQms<{ ok: true; instrument: Record<string, unknown> }>('registerInstrument', payload),
+  updateInstrumentStatus: (labId: string, instrumentId: string, status: string, reason: string) => callQms<{ ok: true; instrument: Record<string, unknown>; triggeredReturnToService: boolean }>('updateInstrumentStatus', { labId, instrumentId, status, reason }),
+  logInstrumentEvent: (payload: Record<string, unknown>) => callQms<{ ok: true; event: Record<string, unknown> }>('logInstrumentEvent', payload),
+  cloneStarterPreset: (labId: string, presetKey: string) => callQms<{ ok: true; instrument: Record<string, unknown>; panelsCreated: number; qcAssaysCreated: number; calculatedSkippedFromQc: string[] }>('cloneStarterPreset', { labId, presetKey }),
+  getBulkCsvTemplate: (entity: string) => callQms<{ ok: true; filename: string; content: string }>('getBulkCsvTemplate', { entity }),
+  previewBulkCsvImport: (entity: string, csvText: string) => callQms<{ ok: true; preview: { totalRows: number; validRows: Record<string, string>[]; errors: Array<{ line: number; column: string; reason: string }>; phiBlocked: boolean } }>('previewBulkCsvImport', { entity, csvText }),
+  confirmBulkCsvImport: (labId: string, entity: string, csvText: string) => callQms<{ ok: true; importedCount: number; rejectedCount: number; phiBlocked: boolean }>('confirmBulkCsvImport', { labId, entity, csvText }),
 };

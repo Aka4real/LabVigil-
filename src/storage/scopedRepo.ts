@@ -9,6 +9,7 @@ import {
   RoleDelegation,
 } from '../engine/rbac';
 import {
+  ALLOWED_TABLES,
   appendAuditEntry,
   executeDml,
   LabVigilTableName,
@@ -19,6 +20,20 @@ import {
 } from './repo';
 
 export type { PresetRole };
+
+export const GLOBAL_TABLES: ReadonlySet<string> = new Set(['labs', 'platform_admins']);
+
+export function getTenantScopedTables(): LabVigilTableName[] {
+  return ALLOWED_TABLES.filter((t) => !GLOBAL_TABLES.has(t));
+}
+
+function assertTenantScopedTable(table: LabVigilTableName): void {
+  if (GLOBAL_TABLES.has(table)) {
+    throw new Error(
+      `Table '${table}' is a global table without a lab_id column; query it via global helpers instead of ScopedRepo.`,
+    );
+  }
+}
 
 export interface ScopedActor extends RbacActor {
   readonly displayName?: string;
@@ -175,6 +190,7 @@ export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo 
       params: readonly SqlPrimitive[] = [],
       orderBy?: string,
     ): Promise<TRow[]> {
+      assertTenantScopedTable(table);
       const clause = whereClause ? ` AND (${whereClause})` : '';
       const orderSql = orderBy ? ` ORDER BY ${orderBy}` : '';
       return queryRows<TRow>(
@@ -187,6 +203,7 @@ export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo 
       columns: readonly string[],
       rowValues: readonly SqlPrimitive[],
     ): Promise<void> {
+      assertTenantScopedTable(table);
       if (isReadOnlySupport) {
         await logDenial('ACCESS_DENIED_CAPABILITY', `${table}:insert`, {
           reason: 'Platform Admin read-only support cannot mutate records.',
@@ -211,6 +228,7 @@ export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo 
       params: readonly SqlPrimitive[],
       expectedVersion?: number,
     ): Promise<UpdateQueryResponse> {
+      assertTenantScopedTable(table);
       if (isReadOnlySupport) {
         await logDenial('ACCESS_DENIED_CAPABILITY', `${table}:${id}`, {
           reason: 'Platform Admin read-only support cannot mutate records.',

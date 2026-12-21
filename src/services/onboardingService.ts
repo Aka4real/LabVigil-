@@ -16,6 +16,7 @@ import {
   executeDml,
   fromNullableMySqlDateTime,
   normalizeSecondPrecisionIso,
+  OptimisticLockConflictError,
   queryRows,
   toMySqlDateTime,
 } from '../storage/repo';
@@ -511,13 +512,19 @@ export async function toggleSupportAccess(params: {
         ? new Date(Date.now() + 24 * 3600_000).toISOString()
         : null;
 
-  await repo.updateByIdAndLab(
-    'labs',
-    params.labId,
-    '`support_access_enabled` = ?, `support_access_expires_at` = ?, `updated_at` = ?',
-    [params.enabled ? 1 : 0, expiresAt ? toMySqlDateTime(expiresAt) : null, toMySqlDateTime(new Date())],
-    lab.version,
+  const updateRes = await executeDml(
+    'UPDATE `labs` SET `support_access_enabled` = ?, `support_access_expires_at` = ?, `updated_at` = ?, `version` = `version` + 1 WHERE `id` = ? AND `version` = ?',
+    [
+      params.enabled ? 1 : 0,
+      expiresAt ? toMySqlDateTime(expiresAt) : null,
+      toMySqlDateTime(new Date()),
+      params.labId,
+      lab.version,
+    ],
   );
+  if (updateRes.affectedRows === 0) {
+    throw new OptimisticLockConflictError('labs', params.labId, lab.version);
+  }
 
   await repo.audit({
     eventType: 'LAB_SUPPORT_ACCESS_CHANGED',

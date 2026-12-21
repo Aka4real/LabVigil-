@@ -47,10 +47,10 @@ vi.mock('@forge/sql', () => ({
 
 vi.mock('@forge/kvs', () => ({ kvs: { get: vi.fn(), set: vi.fn(), delete: vi.fn() } }));
 
-import { ALLOWED_TABLES } from '../src/storage/repo';
 import {
   createScopedRepo,
   CrossTenantAccessError,
+  getTenantScopedTables,
   ScopedActor,
   UnauthorizedActionError,
 } from '../src/storage/scopedRepo';
@@ -86,16 +86,19 @@ describe('Multi-Tenant Isolation & ScopedRepo Guardrails', () => {
     auditRows.length = 0;
   });
 
-  it('injects WHERE lab_id = ? across every operational table in ALLOWED_TABLES', async () => {
+  it('injects WHERE lab_id = ? across every tenant-scoped table and blocks global tables', async () => {
     const repo = createScopedRepo('lab-a', LAB_A_DIRECTOR);
-    for (const table of ALLOWED_TABLES) {
+    const tenantTables = getTenantScopedTables();
+    for (const table of tenantTables) {
       await repo.selectByLab(table);
     }
-    expect(sqlLog).toHaveLength(ALLOWED_TABLES.length);
+    expect(sqlLog).toHaveLength(tenantTables.length);
     for (const entry of sqlLog) {
       expect(entry.query).toContain('WHERE `lab_id` = ?');
       expect(entry.params[0]).toBe('lab-a');
     }
+    await expect(repo.selectByLab('labs')).rejects.toThrow(/global table/i);
+    await expect(repo.selectByLab('platform_admins')).rejects.toThrow(/global table/i);
   });
 
   it('denies opening ScopedRepo for Lab B as a Lab A user', () => {

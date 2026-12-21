@@ -428,6 +428,128 @@ export const ALTER_AUDIT_LEDGER_V016 = `ALTER TABLE audit_ledger
   ADD COLUMN IF NOT EXISTS lab_prev_hash CHAR(64) DEFAULT NULL,
   ADD COLUMN IF NOT EXISTS lab_entry_hash CHAR(64) DEFAULT NULL`;
 
+export const CREATE_LAB_DEPARTMENTS_TABLE = `CREATE TABLE IF NOT EXISTS lab_departments (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  code VARCHAR(32) NOT NULL,
+  name VARCHAR(96) NOT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  UNIQUE KEY uq_lab_dept (lab_id, code)
+)`;
+
+export const CREATE_INSTRUMENTS_TABLE = `CREATE TABLE IF NOT EXISTS instruments (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  equipment_code VARCHAR(48) NOT NULL,
+  manufacturer VARCHAR(96) DEFAULT NULL,
+  model VARCHAR(96) DEFAULT NULL,
+  serial_no VARCHAR(96) DEFAULT NULL,
+  type VARCHAR(32) NOT NULL DEFAULT 'chemistry',
+  department VARCHAR(64) NOT NULL DEFAULT 'Chemical Pathology',
+  location VARCHAR(96) DEFAULT NULL,
+  install_date DATE DEFAULT NULL,
+  commissioning_date DATE DEFAULT NULL,
+  operating_days_json TEXT,
+  responsible_account_id VARCHAR(128) DEFAULT NULL,
+  maintenance_schedule VARCHAR(120) DEFAULT NULL,
+  last_maintenance_at DATETIME DEFAULT NULL,
+  next_maintenance_at DATETIME DEFAULT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'active',
+  status_reason VARCHAR(255) DEFAULT NULL,
+  version INT NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_lab_inst_code (lab_id, equipment_code),
+  INDEX idx_inst_lab_status (lab_id, status)
+)`;
+
+export const CREATE_INSTRUMENT_SLOTS_TABLE = `CREATE TABLE IF NOT EXISTS instrument_slots (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  instrument_id VARCHAR(36) NOT NULL,
+  label VARCHAR(64) NOT NULL,
+  due_time VARCHAR(8) NOT NULL DEFAULT '07:30',
+  grace_minutes INT NOT NULL DEFAULT 90,
+  frequency VARCHAR(24) NOT NULL DEFAULT 'daily',
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  INDEX idx_slot_lab_inst (lab_id, instrument_id)
+)`;
+
+export const CREATE_INSTRUMENT_STAFF_TABLE = `CREATE TABLE IF NOT EXISTS instrument_staff (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  instrument_id VARCHAR(36) NOT NULL,
+  account_id VARCHAR(128) NOT NULL,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  UNIQUE KEY uq_inst_staff (lab_id, instrument_id, account_id)
+)`;
+
+export const CREATE_INSTRUMENT_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS instrument_events (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  instrument_id VARCHAR(36) NOT NULL,
+  kind VARCHAR(32) NOT NULL,
+  at DATETIME NOT NULL,
+  note TEXT,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  INDEX idx_inst_evt (lab_id, instrument_id, at)
+)`;
+
+export const CREATE_ANALYTES_TABLE = `CREATE TABLE IF NOT EXISTS analytes (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) DEFAULT NULL,
+  code VARCHAR(32) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  default_unit VARCHAR(32) NOT NULL,
+  department VARCHAR(64) NOT NULL DEFAULT 'Chemical Pathology',
+  is_calculated TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  INDEX idx_analyte_lab_code (lab_id, code)
+)`;
+
+export const CREATE_TEST_PANELS_TABLE = `CREATE TABLE IF NOT EXISTS test_panels (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  instrument_id VARCHAR(36) DEFAULT NULL,
+  code VARCHAR(32) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  department VARCHAR(64) NOT NULL DEFAULT 'Chemical Pathology',
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  UNIQUE KEY uq_lab_panel (lab_id, code)
+)`;
+
+export const CREATE_PANEL_ANALYTES_TABLE = `CREATE TABLE IF NOT EXISTS panel_analytes (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  panel_id VARCHAR(36) NOT NULL,
+  analyte_id VARCHAR(36) NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  UNIQUE KEY uq_panel_analyte (panel_id, analyte_id)
+)`;
+
+export const CREATE_ASSAY_CONTROL_ASSIGNMENTS_TABLE = `CREATE TABLE IF NOT EXISTS assay_control_assignments (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  assay_id VARCHAR(36) NOT NULL,
+  level_no TINYINT NOT NULL,
+  control_lot_id VARCHAR(36) NOT NULL,
+  active_from DATETIME NOT NULL,
+  active_to DATETIME DEFAULT NULL,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  INDEX idx_aca_assay_lvl (lab_id, assay_id, level_no)
+)`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -469,6 +591,16 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v016j_alter_capa_records', table: 'capa_records', ddl: ALTER_CAPA_RECORDS_V016 },
   { name: 'v016k_alter_capa_lookback_specimens', table: 'capa_lookback_specimens', ddl: ALTER_CAPA_LOOKBACK_SPECIMENS_V016 },
   { name: 'v016l_alter_audit_ledger', table: 'audit_ledger', ddl: ALTER_AUDIT_LEDGER_V016 },
+  // M2: Departments, Equipment, Analytes & Panels
+  { name: 'v014a_lab_departments', table: 'lab_departments', ddl: CREATE_LAB_DEPARTMENTS_TABLE },
+  { name: 'v014b_instruments', table: 'instruments', ddl: CREATE_INSTRUMENTS_TABLE },
+  { name: 'v014c_instrument_slots', table: 'instrument_slots', ddl: CREATE_INSTRUMENT_SLOTS_TABLE },
+  { name: 'v014d_instrument_staff', table: 'instrument_staff', ddl: CREATE_INSTRUMENT_STAFF_TABLE },
+  { name: 'v014e_instrument_events', table: 'instrument_events', ddl: CREATE_INSTRUMENT_EVENTS_TABLE },
+  { name: 'v015a_analytes', table: 'analytes', ddl: CREATE_ANALYTES_TABLE },
+  { name: 'v015b_test_panels', table: 'test_panels', ddl: CREATE_TEST_PANELS_TABLE },
+  { name: 'v015c_panel_analytes', table: 'panel_analytes', ddl: CREATE_PANEL_ANALYTES_TABLE },
+  { name: 'v015d_assay_control_assignments', table: 'assay_control_assignments', ddl: CREATE_ASSAY_CONTROL_ASSIGNMENTS_TABLE },
 ] as const;
 
 export interface SchemaReadyMarker {
