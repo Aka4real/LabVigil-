@@ -1,0 +1,22 @@
+# LabVigil Improvement Progress (`docs/PROGRESS.md`)
+
+**Branch:** `feat/labvigil-qms-improvement`
+**Source Spec:** `improvement.md`
+
+| Milestone | Status | Summary | Verification Gate |
+| :--- | :--- | :--- | :--- |
+| **M0 — Foundation & Repo Audit** | Done | Audit docs, `ScopedRepo` skeleton, `tokens.css` light/dark & responsive base, `i18n/en.ts`, `GlossaryTooltip`, guardrail tests (`schemaNoPhi`, `engine/purity`, `manifest`) | Passed (`typecheck`, 16 Vitest suites / 216 tests, `build:ui`; `forge lint` CLI absent — covered by `tests/manifest.test.ts`) |
+| **M1 — Multi-Tenancy, Onboarding & Unified RBAC** | In Progress | `src/engine/rbac.ts`, migrations `v013` + `v016`, `ScopedRepo`, `pinCrypto.ts`, `onboardingService.ts`, Platform Console, 10-step Wizard, People & Settings UI, cross-lab & RBAC matrix tests | Pending |
+| **M2 — Equipment, Panels, Assays & CSV Import** | Pending | Migrations `v014` + `v015`, `catalogService.ts`, Selectra/AutoBio starter presets, `is_calculated` filtering, bulk CSV import modal, Setup UI | Pending |
+| **M3 — Batch Inventory, Ledger & 20-pt Limit Wizard** | Pending | `inventoryBurnRate.ts`, `stats.ts`, migrations `v017` + `v018`, `inventoryService.ts`, patient-tally sync, Stock UI, Limit Wizard | Pending |
+| **M4 — Westgard 14 Vectors & Daily QC Bench** | Pending | Upgraded `westgard.ts` (`evaluateRun`, dual-stream, `7T`, plain messages), migrations `v021`, `TodayBenchView`, `FastPanelEntryDrawer`, upgraded `LeveyJenningsSvg` | Pending |
+| **M5 — Calibration & Root-Cause Investigator** | Pending | `investigator.ts` (`SUSPECT_RULES`), migrations `v020`, `calibrationService.ts`, triggered QC hooks, `CalibrationsView`, `FailureInvestigatorPanel`, `YoudenPlotSvg`, `HistoricalComparisonPanel` | Pending |
+| **M6 — Unified Tickets, CAPA & Rovo/MCP Expansion** | Pending | Migrations `v022`, `ticketService.ts`, 60-min SLA hops, 6-cat checklist, 4 new read-only Rovo/MCP actions, `TicketsWorkbenchView` | Pending |
+| **M7 — Weekly Review, Dashboard & 12 Reports + ZIP** | Pending | Migrations `v023`, `weeklyReviewService.ts`, section-open gate, cryptographic sign-off & amendments, `DirectorDashboardView`, `RootCauseParetoSvg`, 12 client-side reports + Inspection Pack ZIP | Pending |
+| **M8 — Requisitions, Notifications & 7 Jobs** | Pending | Migrations `v019` + `v024`, `requisitionService.ts`, `notificationService.ts`, `jobRunner.ts`, `manifest.yml` triggers, `NotificationCenter`, Requisitions tab | Pending |
+| **M9 — Dual Cohorts, Polish, Perf & Golden Path** | Pending | Cohort A + Cohort B 60-day seed, full 12-module role-adaptive nav + 360px/AA polish, `goldenPath.test.ts` (12 steps), `performance.test.ts`, 15-item DoD check | Pending |
+
+## Known Gaps / Environment Notes
+
+- `forge` CLI is not installed in this remote VM; `npm run lint` (`forge lint`) requires local/remote Forge CLI installation and authentication. Static manifest validation runs via `tests/manifest.test.ts` instead.
+- No live Atlassian Jira/Confluence site is connected in this sandbox; all Jira/Confluence/Teamwork Graph integrations are verified via unit/integration tests and preserve standalone graceful fallbacks.
