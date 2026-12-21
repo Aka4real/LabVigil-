@@ -109,14 +109,15 @@ export async function getSeedStatus(): Promise<{ seeded: boolean; seedStatus: Se
 
 export async function triggerSeedDemo(options: {
   force?: boolean;
+  cohort?: 'COHORT_A' | 'COHORT_B';
   projectKey?: string;
   createJiraIssue?: boolean;
-} = {}): Promise<{ status: string; queuedJobId: string }> {
-  const raw = await invoke<{ status: string; queuedJobId: string }>(
+} = {}): Promise<{ status: string; cohort?: 'COHORT_A' | 'COHORT_B'; queuedJobId: string }> {
+  const raw = await invoke<{ status: string; cohort?: 'COHORT_A' | 'COHORT_B'; queuedJobId: string }>(
     'triggerSeedDemo',
     options,
   );
-  return unwrapInvokeResponse<{ status: string; queuedJobId: string }>(raw);
+  return unwrapInvokeResponse<{ status: string; cohort?: 'COHORT_A' | 'COHORT_B'; queuedJobId: string }>(raw);
 }
 
 export async function triggerResetDemo(): Promise<{ status: string; queuedJobId: string }> {

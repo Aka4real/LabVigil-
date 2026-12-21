@@ -4,6 +4,7 @@ import type {
   QcRunRecord,
   ReagentLotRecord,
 } from '../types';
+import { computeLeveyJenningsGeometry, zToPlotY } from '../utils/chartGeometry';
 import {
   formatRuleBadge,
   formatSigned,
@@ -49,14 +50,8 @@ const PLOT_W = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
 const PLOT_H = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
 const INNER_X_INSET = 24;
 
-function clampZ(z: number): number {
-  return Math.max(-4.1, Math.min(4.1, z));
-}
-
 function zToY(z: number): number {
-  const clamped = clampZ(z);
-  const normalized = (4.1 - clamped) / 8.2;
-  return PAD_TOP + normalized * PLOT_H;
+  return zToPlotY(z, PAD_TOP, PLOT_H);
 }
 
 function pointStrokeForRun(verdict: QcRunRecord['verdict'], baseColor: string): string {
@@ -123,57 +118,31 @@ export function LeveyJenningsSvg({
     return filteredRuns.find((r) => r.id === selectedRunId) ?? filteredRuns[filteredRuns.length - 1]!;
   }, [filteredRuns, selectedRunId]);
 
-  const timeBounds = useMemo(() => {
-    if (filteredRuns.length < 2) return { min: 0, span: 1 };
-    const ts = filteredRuns.map((r) => Date.parse(r.runTimestamp));
-    const min = Math.min(...ts);
-    const max = Math.max(...ts);
-    return { min, span: Math.max(1, max - min) };
-  }, [filteredRuns]);
+  const geometry = useMemo(
+    () =>
+      computeLeveyJenningsGeometry(filteredRuns, {
+        width: CHART_WIDTH,
+        height: CHART_HEIGHT,
+        padLeft: PAD_LEFT,
+        padRight: PAD_RIGHT,
+        padTop: PAD_TOP,
+        padBottom: PAD_BOTTOM,
+        innerXInset: INNER_X_INSET,
+        xMode,
+        yMode,
+        levelMode,
+        voidedRunIds,
+        maxInteractiveMarkers: 250,
+      }),
+    [filteredRuns, xMode, yMode, levelMode, voidedRunIds],
+  );
 
-  const xPositions = useMemo(() => {
-    const usableW = PLOT_W - INNER_X_INSET * 2;
-    return filteredRuns.map((run, idx) => {
-      if (filteredRuns.length <= 1) return PAD_LEFT + PLOT_W / 2;
-      if (xMode === 'TIME') {
-        const t = Date.parse(run.runTimestamp);
-        return PAD_LEFT + INNER_X_INSET + ((t - timeBounds.min) / timeBounds.span) * usableW;
-      }
-      return PAD_LEFT + INNER_X_INSET + (idx / (filteredRuns.length - 1)) * usableW;
-    });
-  }, [filteredRuns, xMode, timeBounds]);
+  const { xPositions, valueScale, l1Path, l2Path, markerIndices } = geometry;
 
   const indexByRunId = useMemo(
     () => new Map(filteredRuns.map((r, i) => [r.id, i])),
     [filteredRuns],
   );
-
-  const valueScale = useMemo(() => {
-    const activeVals = filteredRuns
-      .filter((r) => !voidedRunIds?.has(r.id))
-      .flatMap((r) =>
-        levelMode === 'L1'
-          ? [r.l1Value]
-          : levelMode === 'L2'
-            ? [r.l2Value]
-            : [r.l1Value, r.l2Value],
-      );
-    if (activeVals.length === 0) return { min: 0, max: 100 };
-    const min = Math.min(...activeVals);
-    const max = Math.max(...activeVals);
-    const pad = Math.max(1, (max - min) * 0.15);
-    return { min: min - pad, max: max + pad };
-  }, [filteredRuns, levelMode, voidedRunIds]);
-
-  const yForRun = (run: QcRunRecord, level: 1 | 2): number => {
-    if (yMode === 'VALUE' && levelMode !== 'COMBINED_Z') {
-      const val = level === 1 ? run.l1Value : run.l2Value;
-      const span = Math.max(0.0001, valueScale.max - valueScale.min);
-      const frac = (val - valueScale.min) / span;
-      return PAD_TOP + (1 - frac) * PLOT_H;
-    }
-    return zToY(level === 1 ? run.l1Z : run.l2Z);
-  };
 
   const lotTransitions = useMemo(() => {
     const out: Array<{ x: number; label: string; kind: ChartEventMarker['kind'] }> = [];
@@ -214,27 +183,13 @@ export function LeveyJenningsSvg({
       lines.push({
         key: `${parentId}-${run.id}`,
         x1: xPositions[pIdx]!,
-        y1: yForRun(filteredRuns[pIdx]!, 1),
+        y1: geometry.points[pIdx]!.y1,
         x2: xPositions[i]!,
-        y2: yForRun(run, 1),
+        y2: geometry.points[i]!.y1,
       });
     }
     return lines;
-  }, [filteredRuns, parentRunIdByRunId, indexByRunId, xPositions, yMode, levelMode, valueScale]);
-
-  const { l1Path, l2Path } = useMemo(() => {
-    if (filteredRuns.length === 0) return { l1Path: '', l2Path: '' };
-    const p1: string[] = [];
-    const p2: string[] = [];
-    for (let i = 0; i < filteredRuns.length; i += 1) {
-      const run = filteredRuns[i]!;
-      if (voidedRunIds?.has(run.id)) continue;
-      const x = xPositions[i]!.toFixed(1);
-      p1.push(`${p1.length === 0 ? 'M' : 'L'} ${x} ${yForRun(run, 1).toFixed(1)}`);
-      p2.push(`${p2.length === 0 ? 'M' : 'L'} ${x} ${yForRun(run, 2).toFixed(1)}`);
-    }
-    return { l1Path: p1.join(' '), l2Path: p2.join(' ') };
-  }, [filteredRuns, xPositions, yMode, levelMode, valueScale, voidedRunIds]);
+  }, [filteredRuns, parentRunIdByRunId, indexByRunId, xPositions, geometry.points]);
 
   const stats = useMemo(() => {
     const active = filteredRuns.filter((r) => !voidedRunIds?.has(r.id));
@@ -440,10 +395,12 @@ export function LeveyJenningsSvg({
               {(levelMode === 'BOTH' || levelMode === 'L1' || levelMode === 'COMBINED_Z') && (
                 <>
                   <path d={l1Path} fill="none" stroke="#0F6A53" strokeWidth="2.1" strokeLinejoin="round" strokeLinecap="round" />
-                  {filteredRuns.map((run, idx) => {
-                    const cx = xPositions[idx]!;
-                    const cy = yForRun(run, 1);
-                    const isVoided = Boolean(voidedRunIds?.has(run.id));
+                  {markerIndices.map((idx) => {
+                    const pt = geometry.points[idx]!;
+                    const run = pt.run;
+                    const cx = pt.x;
+                    const cy = pt.y1;
+                    const isVoided = pt.isVoided;
                     const isRejected = run.verdict === 'REJECT' || run.verdict === 'BLOCKED_REPEAT';
                     const isSelected = selectedRun?.id === run.id;
                     const strokeColor = isVoided ? '#667085' : pointStrokeForRun(run.verdict, '#0F6A53');
@@ -476,10 +433,12 @@ export function LeveyJenningsSvg({
               {(levelMode === 'BOTH' || levelMode === 'L2' || levelMode === 'COMBINED_Z') && (
                 <>
                   <path d={l2Path} fill="none" stroke="#1D5E75" strokeWidth="1.9" strokeDasharray={levelMode === 'BOTH' ? '5 3' : undefined} strokeLinejoin="round" strokeLinecap="round" />
-                  {filteredRuns.map((run, idx) => {
-                    const cx = xPositions[idx]!;
-                    const cy = yForRun(run, 2);
-                    const isVoided = Boolean(voidedRunIds?.has(run.id));
+                  {markerIndices.map((idx) => {
+                    const pt = geometry.points[idx]!;
+                    const run = pt.run;
+                    const cx = pt.x;
+                    const cy = pt.y2;
+                    const isVoided = pt.isVoided;
                     const isRejected = run.verdict === 'REJECT' || run.verdict === 'BLOCKED_REPEAT';
                     const strokeColor = isVoided ? '#667085' : pointStrokeForRun(run.verdict, '#1D5E75');
                     return (

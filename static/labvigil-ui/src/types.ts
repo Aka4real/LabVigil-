@@ -69,7 +69,21 @@ export type LookbackDisposition =
 
 export type RcvMethod = 'SYMMETRIC' | 'LOG_NORMAL';
 
-export type MainTabKey = 'overview' | 'lots' | 'capa' | 'readiness' | 'audit';
+export type MainTabKey =
+  | 'today'
+  | 'overview'
+  | 'lots'
+  | 'stock'
+  | 'calibrations'
+  | 'tickets'
+  | 'capa'
+  | 'reviews'
+  | 'director'
+  | 'readiness'
+  | 'setup'
+  | 'people'
+  | 'audit'
+  | 'platform';
 
 export interface ForgeViewContext {
   moduleKey: string;
@@ -81,6 +95,7 @@ export interface ForgeViewContext {
 
 export interface SeedStatusRecord {
   seeded: boolean;
+  cohort?: 'COHORT_A' | 'COHORT_B';
   datasetVersion: string;
   seededAt: string;
   durationMs: number;

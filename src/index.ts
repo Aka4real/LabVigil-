@@ -70,6 +70,7 @@ export const ASYNC_QUEUE_KEY = 'labvigil-async-queue';
 export interface LabVigilAsyncJobBody extends Record<string, unknown> {
   type: 'RUN_MIGRATIONS' | 'SEED_DEMO_DATA' | 'RESET_DEMO_DATA' | 'RUN_SCHEDULED_JOBS';
   cadence?: 'fiveMinute' | 'hour' | 'day';
+  cohort?: 'COHORT_A' | 'COHORT_B';
   triggerSource?: string;
   force?: boolean;
   projectKey?: string;
@@ -161,9 +162,11 @@ resolver.define('triggerSeedDemo', async (req) => {
   await ensureSchemaReady();
   const payload = (req?.payload ?? {}) as {
     force?: boolean;
+    cohort?: 'COHORT_A' | 'COHORT_B';
     projectKey?: string;
     createJiraIssue?: boolean;
   };
+  const cohort = payload.cohort === 'COHORT_B' ? 'COHORT_B' : 'COHORT_A';
   const accountId = getActorAccountId(req as { context?: { accountId?: string } });
   const resolvedProjectKey =
     getContextProjectKey(req as never) ??
@@ -172,7 +175,7 @@ resolver.define('triggerSeedDemo', async (req) => {
     undefined;
 
   let preCreatedJiraIssue: { issueKey: string; issueId: string } | undefined;
-  const shouldCreateJira = payload.createJiraIssue !== false;
+  const shouldCreateJira = cohort === 'COHORT_A' && payload.createJiraIssue !== false;
   if (shouldCreateJira) {
     const existingSeed = payload.force ? null : await getSeedStatus();
     if (!existingSeed?.seeded) {
@@ -188,6 +191,7 @@ resolver.define('triggerSeedDemo', async (req) => {
   const { jobId } = await asyncQueue.push({
     body: {
       type: 'SEED_DEMO_DATA',
+      cohort,
       triggerSource: 'ui-resolver',
       force: Boolean(payload.force),
       projectKey: resolvedProjectKey,
@@ -197,6 +201,13 @@ resolver.define('triggerSeedDemo', async (req) => {
     },
   });
 
+  if (payload.cohort === 'COHORT_B') {
+    return {
+      status: 'SEED_QUEUED',
+      cohort,
+      queuedJobId: jobId,
+    };
+  }
   return {
     status: 'SEED_QUEUED',
     queuedJobId: jobId,
@@ -1901,6 +1912,87 @@ resolver.define('listRecentJobRuns', async (req) => {
   }
 });
 
+resolver.define('getCurrentLabContext', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const accountId = getActorAccountId(req as { context?: { accountId?: string } });
+    const { CAPABILITIES, getEffectiveCapabilities } = await import('./engine/rbac');
+    const { queryRows } = await import('./storage/repo');
+
+    const adminRows = await queryRows<{ id: string }>(
+      'SELECT id FROM `platform_admins` WHERE `account_id` = ? AND `is_active` = 1 LIMIT 1',
+      [accountId],
+    ).catch(() => [] as Array<{ id: string }>);
+    const isPlatformAdmin = adminRows.length > 0;
+
+    const labRows = await queryRows<{ id: string; name: string; status: string; timezone: string }>(
+      'SELECT id, name, status, timezone FROM `labs` ORDER BY `created_at` DESC LIMIT 25',
+      [],
+    ).catch(() => [] as Array<{ id: string; name: string; status: string; timezone: string }>);
+
+    const membershipRows = await queryRows<{
+      lab_id: string;
+      role: string;
+      capability_overrides_json: string | null;
+    }>(
+      'SELECT lab_id, role, capability_overrides_json FROM `lab_memberships` WHERE `user_id` = ? AND `status` = ? LIMIT 25',
+      [accountId, 'active'],
+    ).catch(() => [] as Array<{ lab_id: string; role: string; capability_overrides_json: string | null }>);
+
+    if (labRows.length === 0) {
+      return {
+        ok: true,
+        activeLabId: 'default-lab',
+        labs: [],
+        role: 'director',
+        isPlatformAdmin: true,
+        capabilities: [...CAPABILITIES],
+      };
+    }
+
+    const activeMembership = membershipRows[0] ?? null;
+    const activeLabId = activeMembership?.lab_id ?? labRows[0]!.id;
+    const role = (activeMembership?.role ?? (isPlatformAdmin ? 'platform_admin' : 'director')) as import('./engine/rbac').PresetRole;
+    let capabilityOverrides: Partial<Record<import('./engine/rbac').Capability, boolean>> | undefined;
+    if (activeMembership?.capability_overrides_json) {
+      try {
+        capabilityOverrides = JSON.parse(activeMembership.capability_overrides_json) as Partial<
+          Record<import('./engine/rbac').Capability, boolean>
+        >;
+      } catch {
+        // ignore invalid override JSON
+      }
+    }
+
+    const capabilities = getEffectiveCapabilities({
+      accountId,
+      labId: activeLabId,
+      role,
+      status: 'active',
+      capabilityOverrides,
+    });
+
+    return {
+      ok: true,
+      activeLabId,
+      labs: labRows,
+      role,
+      isPlatformAdmin,
+      capabilities,
+    };
+  } catch {
+    const { CAPABILITIES } = await import('./engine/rbac');
+    return {
+      ok: true,
+      activeLabId: 'default-lab',
+      labs: [],
+      role: 'director',
+      isPlatformAdmin: true,
+      capabilities: [...CAPABILITIES],
+    };
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**
@@ -2109,6 +2201,7 @@ export async function asyncWorkerHandler(
           : undefined;
       const result = await seedDemoData({
         force: Boolean(body.force),
+        cohort: body.cohort === 'COHORT_B' ? 'COHORT_B' : 'COHORT_A',
         projectKey: typeof body.projectKey === 'string' ? body.projectKey : undefined,
         actorAccountId: typeof body.actorAccountId === 'string' ? body.actorAccountId : undefined,
         createJiraIssue: body.createJiraIssue !== false,

@@ -17,10 +17,12 @@ import {
   UnlockIcon,
   UploadIcon,
 } from '../components/Icons';
+import { HistoricalComparisonPanel } from '../components/HistoricalComparisonPanel';
 import { LeveyJenningsSvg } from '../components/LeveyJenningsSvg';
 import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { SigmaMatrixSvg } from '../components/SigmaMatrixSvg';
 import { StatusBadge } from '../components/StatusBadge';
+import { YoudenPlotSvg } from '../components/YoudenPlotSvg';
 import type {
   ControlLevelNo,
   ControlStatsSource,
@@ -449,6 +451,15 @@ export function OverviewIqcView({
             onSwitchGoalPack={handleSwitchGoalPack}
             onSelectAssayCode={onSelectAssayCode}
           />
+
+          <div className="lv-grid-2col" style={{ gap: 14 }}>
+            <YoudenPlotSvg assayCode={assay.code} runs={runs} />
+            <HistoricalComparisonPanel
+              assayCode={assay.code}
+              runs={runs}
+              analyzerLabel={assay.analyzerId}
+            />
+          </div>
         </div>
 
         {/* Right Bench Action Column: Governance Lock (if locked) + Live Z-Score QC Runner */}

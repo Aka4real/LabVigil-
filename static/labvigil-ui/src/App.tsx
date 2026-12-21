@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getForgeContext,
   getHealth,
@@ -23,10 +23,13 @@ import {
   OctagonStopIcon,
   RefreshIcon,
   ShieldCheckIcon,
+  SlidersIcon,
   TrashIcon,
 } from './components/Icons';
+import { NotificationCenter } from './components/NotificationCenter';
 import { RovoLaunchButton } from './components/RovoLaunchButton';
 import { StatusBadge } from './components/StatusBadge';
+import { qmsApi, type PresetRole } from './qmsApi';
 import type {
   ForgeViewContext,
   FullComplianceSnapshot,
@@ -41,10 +44,42 @@ import {
   type ReadinessSectionKey,
 } from './views/AccreditationReadinessView';
 import { AuditEvidenceView } from './views/AuditEvidenceView';
+import { CalibrationsView } from './views/CalibrationsView';
 import { CapaHubView } from './views/CapaHubView';
 import { CapaPanelView } from './views/CapaPanelView';
+import { DirectorDashboardView } from './views/DirectorDashboardView';
+import { OnboardingWizardView } from './views/OnboardingWizardView';
 import { OverviewIqcView } from './views/OverviewIqcView';
+import { PeopleSettingsView } from './views/PeopleSettingsView';
+import { PlatformConsoleView } from './views/PlatformConsoleView';
 import { ReagentLotsEp26View } from './views/ReagentLotsEp26View';
+import { SetupCatalogView } from './views/SetupCatalogView';
+import { StockRequisitionsView } from './views/StockRequisitionsView';
+import { TicketsWorkbenchView } from './views/TicketsWorkbenchView';
+import { TodayBenchView } from './views/TodayBenchView';
+import { WeeklyReviewsView } from './views/WeeklyReviewsView';
+
+type ThemeMode = 'light' | 'dark';
+type NavGroup = 'Bench' | 'Governance' | 'Admin';
+
+interface NavItemDef {
+  id: MainTabKey;
+  label: string;
+  shortLabel: string;
+  group: NavGroup;
+  visible: boolean;
+  badge?: string;
+  badgeTone?: 'danger' | 'warn' | 'ok';
+}
+
+function readInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem('lv-theme');
+    return saved === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
 
 export function App() {
   const [context, setContext] = useState<ForgeViewContext>({
@@ -59,7 +94,16 @@ export function App() {
   const [snapshot, setSnapshot] = useState<FullComplianceSnapshot | null>(null);
   const [ownership, setOwnership] = useState<SpaceOwnershipResult | null>(null);
 
+  const [activeLabId, setActiveLabId] = useState<string>('default-lab');
+  const [labRole, setLabRole] = useState<PresetRole>('director');
+  const [isPlatformAdmin, setIsPlatformAdmin] = useState<boolean>(true);
+  const [capabilities, setCapabilities] = useState<string[]>([]);
+
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
   const [activeTab, setActiveTab] = useState<MainTabKey>('overview');
+  const [chartsSubTab, setChartsSubTab] = useState<'iqc' | 'ep26'>('iqc');
+  const [ticketsSubTab, setTicketsSubTab] = useState<'tickets' | 'capa'>('tickets');
+  const [setupSubTab, setSetupSubTab] = useState<'catalog' | 'wizard'>('catalog');
   const [readinessSection, setReadinessSection] = useState<ReadinessSectionKey>('PT');
   const [selectedAssayCode, setSelectedAssayCode] = useState<string>('HBA1C');
   const [focusedCapaKey, setFocusedCapaKey] = useState<string | null>(null);
@@ -67,11 +111,21 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [seedBusy, setSeedBusy] = useState<string | null>(null);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerInfo, setBannerInfo] = useState<string | null>(null);
 
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      window.localStorage.setItem('lv-theme', theme);
+    } catch {
+      // ignore storage errors in restricted iframes
+    }
+  }, [theme]);
 
   useEffect(() => {
     if (!workspaceMenuOpen) return;
@@ -84,6 +138,7 @@ export function App() {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setWorkspaceMenuOpen(false);
+        setMobileMoreOpen(false);
         setConfirmReset(false);
       }
     };
@@ -94,6 +149,18 @@ export function App() {
       window.removeEventListener('keydown', handleEscape);
     };
   }, [workspaceMenuOpen]);
+
+  const loadLabContext = useCallback(async () => {
+    try {
+      const labCtx = await qmsApi.getCurrentLabContext();
+      setActiveLabId(labCtx.activeLabId || 'default-lab');
+      setLabRole(labCtx.role);
+      setIsPlatformAdmin(Boolean(labCtx.isPlatformAdmin));
+      setCapabilities(Array.isArray(labCtx.capabilities) ? labCtx.capabilities : []);
+    } catch {
+      // Standalone fallback preserves full console access when tenant tables are empty
+    }
+  }, []);
 
   const loadSnapshotOnly = useCallback(async () => {
     const res = await getWorkspaceSnapshot();
@@ -125,6 +192,7 @@ export function App() {
         getHealth(),
         getWorkspaceSnapshot(),
       ]);
+      await loadLabContext();
       setHealth(h);
       setSeedStatus(snapRes.seedStatus ?? h.seedStatus);
       if (snapRes.snapshot && snapRes.snapshot.assays.length > 0) {
@@ -152,24 +220,25 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadLabContext]);
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
 
-  const handleSeedDemo = async (force = false) => {
+  const handleSeedDemo = async (force = false, cohort: 'COHORT_A' | 'COHORT_B' = 'COHORT_A') => {
     setConfirmReset(false);
     setWorkspaceMenuOpen(false);
-    setSeedBusy(force ? 'Reloading Cohort…' : 'Loading Cohort…');
+    setSeedBusy(force ? `Loading ${cohort === 'COHORT_B' ? 'Cohort B' : 'Cohort A'}…` : 'Loading Cohort…');
     setBannerError(null);
     setBannerInfo(null);
     try {
       const prevAt = seedStatus?.seededAt ?? null;
       await triggerSeedDemo({
         force,
+        cohort,
         projectKey: context.projectKey ?? undefined,
-        createJiraIssue: true,
+        createJiraIssue: cohort === 'COHORT_A',
       });
       const poll = await waitForSeedOrReset({
         targetSeeded: true,
@@ -177,10 +246,13 @@ export function App() {
         timeoutMs: 18_000,
         intervalMs: 700,
       });
-      await loadSnapshotOnly();
+      await Promise.all([loadSnapshotOnly(), loadLabContext()]);
+      if (cohort === 'COHORT_B') {
+        setActiveTab('today');
+      }
       if (poll.completed && poll.seedStatus) {
         setBannerInfo(
-          `Practice laboratory cohort loaded in ${poll.seedStatus.durationMs}ms • Linked CAPA: ${poll.seedStatus.jiraIssueKey} • Audit ledger verified.`,
+          `${cohort === 'COHORT_B' ? 'Cohort B (Selectra ProM + AutoBio 60-day)' : 'Cohort A (Codegeist accreditation)'} loaded in ${poll.seedStatus.durationMs}ms • Audit ledger verified.`,
         );
       } else {
         setBannerInfo('Practice laboratory cohort synchronized.');
@@ -208,7 +280,7 @@ export function App() {
       setSnapshot(null);
       setSeedStatus(null);
       setFocusedCapaKey(null);
-      setBannerInfo('Workspace data cleared across all 12 Forge SQL tables.');
+      setBannerInfo('Workspace data cleared across Forge SQL tables.');
     } catch (error) {
       setBannerError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -216,9 +288,25 @@ export function App() {
     }
   };
 
+  const selectTab = (tab: MainTabKey) => {
+    setMobileMoreOpen(false);
+    if (tab === 'lots') {
+      setChartsSubTab('ep26');
+      setActiveTab('overview');
+      return;
+    }
+    if (tab === 'capa') {
+      setTicketsSubTab('capa');
+      setActiveTab('tickets');
+      return;
+    }
+    setActiveTab(tab);
+  };
+
   const navigateToCapa = (issueKey: string) => {
     setFocusedCapaKey(issueKey);
-    setActiveTab('capa');
+    setTicketsSubTab('capa');
+    setActiveTab('tickets');
   };
 
   const navigateToReadiness = (section: ReadinessSectionKey) => {
@@ -226,15 +314,10 @@ export function App() {
     setActiveTab('readiness');
   };
 
-  if (context.moduleKey === 'labvigil-capa-panel') {
-    return (
-      <CapaPanelView
-        issueKey={context.issueKey}
-        siteUrl={context.siteUrl}
-        compactPanel
-      />
-    );
-  }
+  const hasCap = useCallback(
+    (cap: string) => capabilities.length === 0 || capabilities.includes(cap),
+    [capabilities],
+  );
 
   const lockedAssays = snapshot
     ? snapshot.assays.filter((a) => a.lockStatus !== 'IN_CONTROL')
@@ -265,6 +348,83 @@ export function App() {
     activeExcursions.length;
   const hasCriticalHold = lockedAssays.length > 0 || openCapas.length > 0;
 
+  const canDirector =
+    isPlatformAdmin ||
+    labRole === 'director' ||
+    labRole === 'deputy_director' ||
+    labRole === 'quality_manager' ||
+    (hasCap('weekly_review.sign') && hasCap('audit.read'));
+  const canPeople = isPlatformAdmin || hasCap('users.manage') || hasCap('settings.manage');
+
+  const navItems: NavItemDef[] = useMemo(
+    () => [
+      { id: 'today', label: 'Today (Bench QC)', shortLabel: 'Today', group: 'Bench', visible: true },
+      {
+        id: 'overview',
+        label: 'Charts & Analytics',
+        shortLabel: 'Charts',
+        group: 'Bench',
+        visible: true,
+        badge: lockedAssays.length > 0 ? `${lockedAssays.length} Hold` : snapshot ? String(snapshot.assays.length) : undefined,
+        badgeTone: lockedAssays.length > 0 ? 'danger' : undefined,
+      },
+      {
+        id: 'stock',
+        label: 'Stock & Requisitions',
+        shortLabel: 'Stock',
+        group: 'Bench',
+        visible: true,
+        badge: quarantinedLots.length > 0 ? `${quarantinedLots.length} Hold` : undefined,
+        badgeTone: quarantinedLots.length > 0 ? 'warn' : undefined,
+      },
+      { id: 'calibrations', label: 'Calibrations', shortLabel: 'Cal', group: 'Bench', visible: true },
+      {
+        id: 'tickets',
+        label: 'Investigations & CAPA',
+        shortLabel: 'Tickets',
+        group: 'Governance',
+        visible: true,
+        badge: openCapas.length > 0 ? `${openCapas.length} Open` : undefined,
+        badgeTone: openCapas.length > 0 ? 'danger' : undefined,
+      },
+      { id: 'reviews', label: 'Weekly Reviews', shortLabel: 'Reviews', group: 'Governance', visible: true },
+      { id: 'director', label: 'Director Dashboard', shortLabel: 'KPIs', group: 'Governance', visible: canDirector },
+      {
+        id: 'readiness',
+        label: 'Lab Readiness',
+        shortLabel: 'Ready',
+        group: 'Governance',
+        visible: true,
+        badge: readinessAlerts > 0 ? `${readinessAlerts}` : undefined,
+        badgeTone: readinessAlerts > 0 ? 'warn' : undefined,
+      },
+      { id: 'setup', label: 'Setup & Catalog', shortLabel: 'Setup', group: 'Admin', visible: true },
+      { id: 'people', label: 'People & Settings', shortLabel: 'People', group: 'Admin', visible: canPeople },
+      {
+        id: 'audit',
+        label: 'Audit & Reports',
+        shortLabel: 'Audit',
+        group: 'Admin',
+        visible: true,
+        badge: snapshot ? (snapshot.auditVerification.intact ? 'Intact' : 'Alert') : undefined,
+        badgeTone: snapshot ? (snapshot.auditVerification.intact ? 'ok' : 'danger') : undefined,
+      },
+      { id: 'platform', label: 'Platform Console', shortLabel: 'Platform', group: 'Admin', visible: isPlatformAdmin },
+    ],
+    [lockedAssays.length, snapshot, quarantinedLots.length, openCapas.length, canDirector, readinessAlerts, canPeople, isPlatformAdmin],
+  );
+
+  // Preserve standalone Jira CAPA issue panel mode 100% intact
+  if (context.moduleKey === 'labvigil-capa-panel') {
+    return (
+      <CapaPanelView
+        issueKey={context.issueKey}
+        siteUrl={context.siteUrl}
+        compactPanel
+      />
+    );
+  }
+
   const ownerSummary =
     ownership?.source === 'TEAMWORK_GRAPH' && ownership.teams.length > 0
       ? ownership.teams.map((t) => t.displayName).join(', ')
@@ -273,12 +433,104 @@ export function App() {
         context.projectKey ??
         'Jira Project';
 
+  const renderIconForTab = (id: MainTabKey) => {
+    switch (id) {
+      case 'today':
+      case 'overview':
+        return <ActivityIcon size={15} />;
+      case 'stock':
+      case 'lots':
+        return <FlaskIcon size={15} />;
+      case 'calibrations':
+      case 'setup':
+        return <SlidersIcon size={15} />;
+      case 'tickets':
+      case 'capa':
+        return <ClipboardCheckIcon size={15} />;
+      case 'reviews':
+      case 'director':
+      case 'readiness':
+        return <ShieldCheckIcon size={15} />;
+      case 'audit':
+        return <FileLockIcon size={15} />;
+      default:
+        return <DatabaseIcon size={15} />;
+    }
+  };
+
+  const renderCohortLoaderCard = (heading: string) => (
+    <div className="lv-onboarding-card">
+      <div className="lv-card-header" style={{ marginBottom: '10px', flexWrap: 'wrap', gap: 10 }}>
+        <div>
+          <span className="lv-section-eyebrow">Clinical Quality Command</span>
+          <h2 className="lv-card-title" style={{ fontSize: '21px', marginTop: '4px' }}>
+            {heading}
+          </h2>
+          <p className="lv-card-subtitle" style={{ fontSize: '13.5px', maxWidth: '640px' }}>
+            Choose a deterministic practice cohort (zero patient data) to explore live Westgard QC, root-cause investigation, reagent lot drift, and closed-loop CAPA release gates.
+          </p>
+        </div>
+        <StatusBadge
+          status="ACTIVE"
+          label={health?.schemaReady ? `SQL ${health.schemaVersion} Ready` : 'Engine Ready'}
+        />
+      </div>
+
+      <div className="lv-feature-highlights">
+        <div className="lv-well">
+          <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '3px' }}>
+            Cohort A — Codegeist Accreditation
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
+            8 central/POCT assays, HbA1c Run #9 ready for live Run #10 2-2s rejection, 4-lot EP26 +5.86% drift, RCV lookback, and CLIA 2025 PT streaks.
+          </div>
+          <button
+            type="button"
+            className="lv-btn lv-btn-primary lv-touch-target"
+            style={{ marginTop: 10 }}
+            disabled={seedBusy !== null}
+            onClick={() => void handleSeedDemo(false, 'COHORT_A')}
+          >
+            <DatabaseIcon size={14} />
+            <span>{seedBusy ?? 'Load Cohort A'}</span>
+          </button>
+        </div>
+        <div className="lv-well">
+          <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '3px' }}>
+            Cohort B — Selectra ProM + AutoBio 60-Day
+          </div>
+          <div style={{ fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
+            Demo Diagnostics Lab with all 8 staff roles, 60-day QC history containing 3 planted diagnostic stories (Reagent shift, L2 control vial expiry, failed CHOL calibration), 8% low-stock lot, and weekly reviews.
+          </div>
+          <button
+            type="button"
+            className="lv-btn lv-touch-target"
+            style={{ marginTop: 10 }}
+            disabled={seedBusy !== null}
+            onClick={() => void handleSeedDemo(true, 'COHORT_B')}
+          >
+            <DatabaseIcon size={14} />
+            <span>{seedBusy ?? 'Load Cohort B (60-Day)'}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const visibleNavItems = navItems.filter((n) => n.visible);
+  const mobilePrimaryIds: MainTabKey[] = ['today', 'overview', 'stock', 'tickets'];
+  const mobilePrimary = mobilePrimaryIds
+    .map((id) => visibleNavItems.find((n) => n.id === id))
+    .filter((x): x is NavItemDef => Boolean(x));
+
+  const effectiveTab: MainTabKey =
+    activeTab === 'lots' ? 'overview' : activeTab === 'capa' ? 'tickets' : activeTab;
+
   return (
     <div className="lv-app">
-      {/* Elevated Command Header & Integrated Navigation Bar */}
       <header className="lv-header-surface">
-        <div className="lv-header-inner">
-          <div className="lv-topbar">
+        <div className="lv-header-inner" style={{ paddingBottom: 12 }}>
+          <div className="lv-topbar" style={{ paddingBottom: 0 }}>
             <div className="lv-brand">
               <span className="lv-brand-mark">
                 <LabVigilMarkIcon size={32} />
@@ -288,6 +540,7 @@ export function App() {
                   <h1 className="lv-brand-title">LabVigil</h1>
                   <span className="lv-meta-tag">CLIA 2025 · ISO 15189</span>
                   <span className="lv-meta-tag">Zero-PHI</span>
+                  <span className="lv-meta-tag">{labRole.replace(/_/g, ' ')}</span>
                   {ownership && (
                     <span className="lv-meta-tag" title="Responsible Jira / Teamwork Graph Owner">
                       {ownerSummary}
@@ -295,344 +548,201 @@ export function App() {
                   )}
                 </div>
                 <p className="lv-brand-sub">
-                  Clinical quality control, reagent lot drift tracking, closed-loop CAPA investigations, and accreditation readiness
+                  Designed to support ISO 15189-style record keeping and review — zero external egress, zero patient data.
                 </p>
               </div>
             </div>
 
             <div className="lv-header-controls">
+              <button
+                type="button"
+                className="lv-btn lv-touch-target"
+                aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
+                onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+              >
+                {theme === 'light' ? 'Dark' : 'Light'}
+              </button>
+
+              <NotificationCenter labId={activeLabId} />
+
               <RovoLaunchButton
                 label="Ask QA Director"
                 prompt={`Provide a pre-inspection summary for LabVigil across ${selectedAssayCode}, EP26 cumulative lot drift, open Jira CAPAs, CLIA 2025 PT/competency holds, and SHA-256 audit ledger verification.`}
               />
 
-              {snapshot ? (
-                <div className="lv-menu-wrap" ref={menuRef}>
-                  <button
-                    type="button"
-                    id="lv-workspace-data-menu-btn"
-                    className="lv-btn"
-                    aria-expanded={workspaceMenuOpen}
-                    aria-haspopup="true"
-                    disabled={seedBusy !== null}
-                    onClick={() => {
-                      setWorkspaceMenuOpen((prev) => !prev);
-                      setConfirmReset(false);
-                    }}
-                  >
-                    <DatabaseIcon size={14} />
-                    <span>{seedBusy ?? 'Dataset'}</span>
-                    <ChevronDownIcon size={14} />
-                  </button>
+              <div className="lv-menu-wrap" ref={menuRef}>
+                <button
+                  type="button"
+                  id="lv-workspace-data-menu-btn"
+                  className="lv-btn lv-touch-target"
+                  aria-expanded={workspaceMenuOpen}
+                  aria-haspopup="true"
+                  disabled={seedBusy !== null}
+                  onClick={() => {
+                    setWorkspaceMenuOpen((prev) => !prev);
+                    setConfirmReset(false);
+                  }}
+                >
+                  <DatabaseIcon size={14} />
+                  <span>{seedBusy ?? 'Dataset'}</span>
+                  <ChevronDownIcon size={14} />
+                </button>
 
-                  {workspaceMenuOpen && (
-                    <div className="lv-menu-popover" role="menu" aria-label="Workspace dataset actions">
-                      <div className="lv-menu-section-label">Practice Cohort Controls</div>
-                      <div className="lv-menu-meta">
+                {workspaceMenuOpen && (
+                  <div className="lv-menu-popover" role="menu" aria-label="Workspace dataset actions">
+                    <div className="lv-menu-section-label">Practice Cohort Controls</div>
+                    <div className="lv-menu-meta">
+                      <div>
+                        <strong>Active Cohort:</strong>{' '}
+                        <span className="lv-mono">{seedStatus?.cohort ?? (snapshot ? 'COHORT_A' : 'None')}</span>
+                      </div>
+                      <div>
+                        <strong>Active Lab:</strong>{' '}
+                        <span className="lv-mono">{activeLabId}</span>
+                      </div>
+                      {seedStatus?.seededAt && (
                         <div>
-                          <strong>Version:</strong>{' '}
-                          <span className="lv-mono">{seedStatus?.datasetVersion ?? '2026.12.v1'}</span>
+                          <strong>Loaded:</strong> {formatTimestamp(seedStatus.seededAt)}
                         </div>
-                        {(ownership?.projectKey ?? context.projectKey) && (
-                          <div>
-                            <strong>Jira Project:</strong>{' '}
-                            <span className="lv-mono">{ownership?.projectKey ?? context.projectKey}</span>
-                          </div>
-                        )}
-                        {seedStatus?.seededAt && (
-                          <div>
-                            <strong>Loaded:</strong> {formatTimestamp(seedStatus.seededAt)}
-                          </div>
-                        )}
+                      )}
+                      {snapshot && (
                         <div>
                           <strong>Audit Chain:</strong>{' '}
                           <span className="lv-mono">{snapshot.auditVerification.verifiedCount} entries intact</span>
                         </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        className="lv-btn lv-btn-block"
-                        disabled={seedBusy !== null}
-                        onClick={() => handleSeedDemo(true)}
-                      >
-                        <RefreshIcon size={14} />
-                        <span>Reload Practice Cohort</span>
-                      </button>
-
-                      {!confirmReset ? (
-                        <button
-                          type="button"
-                          className="lv-btn lv-btn-danger lv-btn-block"
-                          disabled={seedBusy !== null}
-                          onClick={() => setConfirmReset(true)}
-                        >
-                          <TrashIcon size={14} />
-                          <span>Clear All Workspace Data…</span>
-                        </button>
-                      ) : (
-                        <div className="lv-alert lv-alert-danger" style={{ padding: '10px' }}>
-                          <div style={{ fontSize: '12px', fontWeight: 650, marginBottom: '8px' }}>
-                            Clear all 12 Forge SQL tables?
-                          </div>
-                          <div className="lv-actions-row">
-                            <button
-                              type="button"
-                              className="lv-btn lv-btn-sm lv-btn-danger"
-                              disabled={seedBusy !== null}
-                              onClick={handleResetDemo}
-                            >
-                              Confirm Clear
-                            </button>
-                            <button
-                              type="button"
-                              className="lv-btn lv-btn-sm"
-                              disabled={seedBusy !== null}
-                              onClick={() => setConfirmReset(false)}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
                       )}
                     </div>
-                  )}
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="lv-btn lv-btn-primary"
-                  disabled={seedBusy !== null || loading}
-                  onClick={() => handleSeedDemo(false)}
-                >
-                  <DatabaseIcon size={14} />
-                  <span>{seedBusy ?? 'Load Practice Cohort'}</span>
-                </button>
-              )}
+
+                    <button
+                      type="button"
+                      className="lv-btn lv-btn-block lv-touch-target"
+                      disabled={seedBusy !== null}
+                      onClick={() => void handleSeedDemo(true, 'COHORT_A')}
+                    >
+                      <RefreshIcon size={14} />
+                      <span>Load Cohort A (Codegeist)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="lv-btn lv-btn-block lv-touch-target"
+                      disabled={seedBusy !== null}
+                      onClick={() => void handleSeedDemo(true, 'COHORT_B')}
+                    >
+                      <RefreshIcon size={14} />
+                      <span>Load Cohort B (Selectra/AutoBio 60d)</span>
+                    </button>
+
+                    {!confirmReset ? (
+                      <button
+                        type="button"
+                        className="lv-btn lv-btn-danger lv-btn-block lv-touch-target"
+                        disabled={seedBusy !== null}
+                        onClick={() => setConfirmReset(true)}
+                      >
+                        <TrashIcon size={14} />
+                        <span>Clear All Workspace Data…</span>
+                      </button>
+                    ) : (
+                      <div className="lv-alert lv-alert-danger" style={{ padding: '10px' }}>
+                        <div style={{ fontSize: '12px', fontWeight: 650, marginBottom: '8px' }}>
+                          Clear all Forge SQL tables?
+                        </div>
+                        <div className="lv-actions-row">
+                          <button
+                            type="button"
+                            className="lv-btn lv-btn-sm lv-btn-danger"
+                            disabled={seedBusy !== null}
+                            onClick={() => void handleResetDemo()}
+                          >
+                            Confirm Clear
+                          </button>
+                          <button
+                            type="button"
+                            className="lv-btn lv-btn-sm"
+                            disabled={seedBusy !== null}
+                            onClick={() => setConfirmReset(false)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
-
-          {/* Primary 5-Section Navigation Bar */}
-          {snapshot && (
-            <nav className="lv-nav-tabs" role="tablist" aria-label="LabVigil workspace sections">
-              <button
-                type="button"
-                role="tab"
-                id="lv-tab-overview"
-                aria-selected={activeTab === 'overview'}
-                className={`lv-nav-tab ${activeTab === 'overview' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('overview')}
-              >
-                <ActivityIcon size={15} />
-                <span>Daily QC</span>
-                <span
-                  className={`lv-tab-count ${
-                    lockedAssays.length > 0 ? 'is-danger' : ''
-                  }`}
-                >
-                  {lockedAssays.length > 0
-                    ? `${lockedAssays.length} Hold`
-                    : snapshot.assays.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                id="lv-tab-lots"
-                aria-selected={activeTab === 'lots'}
-                className={`lv-nav-tab ${activeTab === 'lots' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('lots')}
-              >
-                <FlaskIcon size={15} />
-                <span>Reagent Lots</span>
-                <span
-                  className={`lv-tab-count ${
-                    quarantinedLots.length > 0 ? 'is-warn' : 'is-ok'
-                  }`}
-                >
-                  {quarantinedLots.length > 0
-                    ? `${quarantinedLots.length} Hold`
-                    : snapshot.reagentLots.length}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                id="lv-tab-capa"
-                aria-selected={activeTab === 'capa'}
-                className={`lv-nav-tab ${activeTab === 'capa' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('capa')}
-              >
-                <ClipboardCheckIcon size={15} />
-                <span>Investigations</span>
-                <span
-                  className={`lv-tab-count ${
-                    openCapas.length > 0 ? 'is-danger' : 'is-ok'
-                  }`}
-                >
-                  {openCapas.length > 0 ? `${openCapas.length} Open` : 'Clear'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                id="lv-tab-readiness"
-                aria-selected={activeTab === 'readiness'}
-                className={`lv-nav-tab ${activeTab === 'readiness' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('readiness')}
-              >
-                <ShieldCheckIcon size={15} />
-                <span>Lab Readiness</span>
-                <span
-                  className={`lv-tab-count ${
-                    readinessAlerts > 0 ? 'is-warn' : 'is-ok'
-                  }`}
-                >
-                  {readinessAlerts > 0 ? `${readinessAlerts} Alert` : 'Ready'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                id="lv-tab-audit"
-                aria-selected={activeTab === 'audit'}
-                className={`lv-nav-tab ${activeTab === 'audit' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('audit')}
-              >
-                <FileLockIcon size={15} />
-                <span>Audit &amp; Evidence</span>
-                <span
-                  className={`lv-tab-count ${
-                    snapshot.auditVerification.intact ? 'is-ok' : 'is-danger'
-                  }`}
-                >
-                  {snapshot.auditVerification.intact ? 'Intact' : 'Alert'}
-                </span>
-              </button>
-            </nav>
-          )}
         </div>
       </header>
 
-      {/* Main Content Shell */}
-      <main className="lv-shell">
-        {bannerError && (
-          <div className="lv-alert lv-alert-danger" style={{ marginBottom: '14px' }}>
-            <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
-              <span>
-                <strong>Action Blocked:</strong> {bannerError}
-              </span>
-              <button
-                type="button"
-                className="lv-btn lv-btn-sm"
-                onClick={() => setBannerError(null)}
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
+      <div className="lv-qms-layout">
+        <aside className="lv-sidebar" aria-label="Primary navigation">
+          {(['Bench', 'Governance', 'Admin'] as NavGroup[]).map((group) => {
+            const groupItems = visibleNavItems.filter((n) => n.group === group);
+            if (groupItems.length === 0) return null;
+            return (
+              <div key={group} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <div className="lv-sidebar-group-label">{group}</div>
+                {groupItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    id={`lv-nav-${item.id}`}
+                    aria-current={effectiveTab === item.id ? 'page' : undefined}
+                    className={`lv-sidebar-item ${effectiveTab === item.id ? 'is-active' : ''}`}
+                    onClick={() => selectTab(item.id)}
+                  >
+                    {renderIconForTab(item.id)}
+                    <span style={{ flex: 1 }}>{item.label}</span>
+                    {item.badge && (
+                      <span
+                        className={`lv-tab-count ${item.badgeTone ? `is-${item.badgeTone}` : ''}`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            );
+          })}
+        </aside>
 
-        {bannerInfo && (
-          <div className="lv-alert lv-alert-ok" style={{ marginBottom: '14px' }}>
-            <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
-              <span>{bannerInfo}</span>
-              <button
-                type="button"
-                className="lv-btn lv-btn-sm"
-                onClick={() => setBannerInfo(null)}
-              >
-                Dismiss
-              </button>
+        <main className="lv-shell lv-shell-with-bottom-bar" style={{ maxWidth: '100%', width: '100%' }}>
+          {bannerError && (
+            <div className="lv-alert lv-alert-danger" style={{ marginBottom: '14px' }}>
+              <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
+                <span>
+                  <strong>Action Blocked:</strong> {bannerError}
+                </span>
+                <button
+                  type="button"
+                  className="lv-btn lv-btn-sm"
+                  onClick={() => setBannerError(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
-        {loading ? (
-          <div className="lv-onboarding-card">
-            <div className="lv-actions-row" style={{ gap: '12px' }}>
-              <LabVigilMarkIcon size={36} />
-              <div>
-                <h2 className="lv-card-title" style={{ fontSize: '18px' }}>
-                  Connecting to LabVigil Quality Engine…
-                </h2>
-                <p className="lv-card-subtitle">
-                  Verifying Forge SQL schema readiness and tamper-evident SHA-256 audit ledger.
-                </p>
+          {bannerInfo && (
+            <div className="lv-alert lv-alert-ok" style={{ marginBottom: '14px' }}>
+              <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
+                <span>{bannerInfo}</span>
+                <button
+                  type="button"
+                  className="lv-btn lv-btn-sm"
+                  onClick={() => setBannerInfo(null)}
+                >
+                  Dismiss
+                </button>
               </div>
             </div>
-          </div>
-        ) : !snapshot ? (
-          <div className="lv-onboarding-card">
-            <div className="lv-card-header" style={{ marginBottom: '10px' }}>
-              <div>
-                <span className="lv-section-eyebrow">Clinical Quality Command</span>
-                <h2 className="lv-card-title" style={{ fontSize: '21px', marginTop: '4px' }}>
-                  Your laboratory quality workspace is ready
-                </h2>
-                <p className="lv-card-subtitle" style={{ fontSize: '13.5px', maxWidth: '640px' }}>
-                  Load the synthetic multi-department practice cohort to explore live Westgard Six-Sigma QC, reagent lot drift quarantine, closed-loop Jira CAPA release gates, and CLIA 2025 inspections — with zero patient data.
-                </p>
-              </div>
-              <StatusBadge
-                status="ACTIVE"
-                label={health?.schemaReady ? `SQL ${health.schemaVersion} Ready` : 'Engine Ready'}
-              />
-            </div>
+          )}
 
-            <div className="lv-feature-highlights">
-              <div className="lv-well">
-                <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '3px' }}>
-                  1. Daily QC &amp; Anti-Repeat Governance
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
-                  8 assays across Chemistry, Haematology, Coagulation &amp; ICU POCT. HbA1c Run #9 sits at a 1-2s warning ready for live Run #10 2-2s rejection.
-                </div>
-              </div>
-              <div className="lv-well">
-                <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '3px' }}>
-                  2. CLSI EP26 Multi-Lot Drift Detection
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
-                  4-lot HbA1c genealogy illustrating +5.86% compounded drift exceeding Critical Difference (±4.00%) while passing stepwise pairwise checks.
-                </div>
-              </div>
-              <div className="lv-well">
-                <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '3px' }}>
-                  3. Closed-Loop Jira CAPA &amp; RCV Lookback
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
-                  5-point Jira workflow release gate enforcing substantive root cause, recovery QC, 18-accession RCV lookback, and supervisor sign-off.
-                </div>
-              </div>
-              <div className="lv-well">
-                <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '3px' }}>
-                  4. CLIA 2025 Readiness &amp; SHA-256 Ledger
-                </div>
-                <div style={{ fontSize: '12px', color: 'var(--lv-text-secondary)' }}>
-                  CMS-3355-F PT streaks, ISO 15189 Annex A POCT comparability, cold-chain excursion quarantine, 6-element competency, and Confluence dossiers.
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              className="lv-btn lv-btn-primary"
-              style={{ minHeight: '42px', padding: '9px 18px', fontSize: '14px' }}
-              disabled={seedBusy !== null}
-              onClick={() => handleSeedDemo(false)}
-            >
-              <DatabaseIcon size={15} />
-              <span>{seedBusy ?? 'Load Practice Laboratory Cohort'}</span>
-            </button>
-          </div>
-        ) : (
-          <>
-            {/* Priority Operational Triage Strip */}
+          {snapshot && (
             <section
               className={`lv-triage-strip ${
                 totalAttentionItems === 0
@@ -675,123 +785,298 @@ export function App() {
                       className="lv-triage-pill is-danger"
                       onClick={() => {
                         setSelectedAssayCode(lockedAssays[0].code);
+                        setChartsSubTab('iqc');
                         setActiveTab('overview');
                       }}
                     >
-                      <span>
-                        {lockedAssays.length} Assay{lockedAssays.length === 1 ? '' : 's'} on Hold
-                      </span>
+                      <span>{lockedAssays.length} Assay{lockedAssays.length === 1 ? '' : 's'} on Hold</span>
                       <span className="lv-mono">({lockedAssays[0].code})</span>
                       <ChevronRightIcon size={13} />
                     </button>
                   )}
-
                   {openCapas.length > 0 && (
                     <button
                       type="button"
                       className="lv-triage-pill is-danger"
                       onClick={() => navigateToCapa(openCapas[0].jiraIssueKey)}
                     >
-                      <span>
-                        {openCapas.length} Open CAPA{openCapas.length === 1 ? '' : 's'}
-                      </span>
+                      <span>{openCapas.length} Open CAPA{openCapas.length === 1 ? '' : 's'}</span>
                       <span className="lv-mono">({openCapas[0].jiraIssueKey})</span>
                       <ChevronRightIcon size={13} />
                     </button>
                   )}
-
                   {quarantinedLots.length > 0 && (
                     <button
                       type="button"
                       className="lv-triage-pill is-warn"
-                      onClick={() => setActiveTab('lots')}
+                      onClick={() => selectTab('lots')}
                     >
-                      <span>
-                        {quarantinedLots.length} Quarantined Lot{quarantinedLots.length === 1 ? '' : 's'}
-                      </span>
+                      <span>{quarantinedLots.length} Quarantined Lot{quarantinedLots.length === 1 ? '' : 's'}</span>
                       <ChevronRightIcon size={13} />
                     </button>
                   )}
-
                   {overdueComps.length > 0 && (
                     <button
                       type="button"
                       className="lv-triage-pill is-warn"
                       onClick={() => navigateToReadiness('COMP')}
                     >
-                      <span>
-                        {overdueComps.length} Competency Hold{overdueComps.length === 1 ? '' : 's'}
-                      </span>
+                      <span>{overdueComps.length} Competency Hold{overdueComps.length === 1 ? '' : 's'}</span>
                       <ChevronRightIcon size={13} />
                     </button>
                   )}
-
                   {activeExcursions.length > 0 && (
                     <button
                       type="button"
                       className="lv-triage-pill is-warn"
                       onClick={() => navigateToReadiness('COLD')}
                     >
-                      <span>
-                        {activeExcursions.length} Cold-Chain Alert{activeExcursions.length === 1 ? '' : 's'}
-                      </span>
+                      <span>{activeExcursions.length} Cold-Chain Alert{activeExcursions.length === 1 ? '' : 's'}</span>
                       <ChevronRightIcon size={13} />
                     </button>
                   )}
                 </div>
               )}
             </section>
+          )}
 
-            {activeTab === 'overview' && (
-              <OverviewIqcView
-                snapshot={snapshot}
-                selectedAssayCode={selectedAssayCode}
-                onSelectAssayCode={setSelectedAssayCode}
-                onSnapshotChanged={loadSnapshotOnly}
-                onNavigateToCapa={navigateToCapa}
-              />
-            )}
+          {loading ? (
+            <div className="lv-onboarding-card">
+              <div className="lv-actions-row" style={{ gap: '12px' }}>
+                <LabVigilMarkIcon size={36} />
+                <div>
+                  <h2 className="lv-card-title" style={{ fontSize: '18px' }}>
+                    Connecting to LabVigil Quality Engine…
+                  </h2>
+                  <p className="lv-card-subtitle">
+                    Verifying Forge SQL schema readiness and tamper-evident SHA-256 audit ledger.
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              {effectiveTab === 'today' && (
+                <TodayBenchView
+                  labId={activeLabId}
+                  onOpenCharts={() => selectTab('overview')}
+                  onOpenTickets={() => selectTab('tickets')}
+                />
+              )}
 
-            {activeTab === 'lots' && (
-              <ReagentLotsEp26View
-                snapshot={snapshot}
-                selectedAssayCode={selectedAssayCode}
-                onSelectAssayCode={setSelectedAssayCode}
-                onSnapshotChanged={loadSnapshotOnly}
-                onNavigateToCapa={navigateToCapa}
-              />
-            )}
+              {effectiveTab === 'overview' && (
+                snapshot ? (
+                  <div className="lv-stack">
+                    <div className="lv-subtabs" role="tablist" aria-label="Charts and Analytics views">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={chartsSubTab === 'iqc'}
+                        className={`lv-subtab lv-touch-target ${chartsSubTab === 'iqc' ? 'is-active' : ''}`}
+                        onClick={() => setChartsSubTab('iqc')}
+                      >
+                        IQC, Youden, Sigma &amp; Historical Comparison
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={chartsSubTab === 'ep26'}
+                        className={`lv-subtab lv-touch-target ${chartsSubTab === 'ep26' ? 'is-active' : ''}`}
+                        onClick={() => setChartsSubTab('ep26')}
+                      >
+                        Reagent Lots &amp; EP26 Drift
+                      </button>
+                    </div>
+                    {chartsSubTab === 'iqc' ? (
+                      <OverviewIqcView
+                        snapshot={snapshot}
+                        selectedAssayCode={selectedAssayCode}
+                        onSelectAssayCode={setSelectedAssayCode}
+                        onSnapshotChanged={loadSnapshotOnly}
+                        onNavigateToCapa={navigateToCapa}
+                      />
+                    ) : (
+                      <ReagentLotsEp26View
+                        snapshot={snapshot}
+                        selectedAssayCode={selectedAssayCode}
+                        onSelectAssayCode={setSelectedAssayCode}
+                        onSnapshotChanged={loadSnapshotOnly}
+                        onNavigateToCapa={navigateToCapa}
+                      />
+                    )}
+                  </div>
+                ) : renderCohortLoaderCard('Load a practice cohort to view IQC & EP26 charts')
+              )}
 
-            {activeTab === 'capa' && (
-              <CapaHubView
-                snapshot={snapshot}
-                projectKey={context.projectKey}
-                siteUrl={context.siteUrl}
-                focusedCapaKey={focusedCapaKey}
-                onSelectCapaKey={setFocusedCapaKey}
-                onSnapshotChanged={loadSnapshotOnly}
-              />
-            )}
+              {effectiveTab === 'stock' && (
+                <StockRequisitionsView labId={activeLabId} />
+              )}
 
-            {activeTab === 'readiness' && (
-              <AccreditationReadinessView
-                snapshot={snapshot}
-                activeSection={readinessSection}
-                onSelectSection={setReadinessSection}
-                onSnapshotChanged={loadSnapshotOnly}
-                onNavigateToCapa={navigateToCapa}
-              />
-            )}
+              {effectiveTab === 'calibrations' && (
+                <CalibrationsView labId={activeLabId} />
+              )}
 
-            {activeTab === 'audit' && (
-              <AuditEvidenceView
-                snapshot={snapshot}
-                onSnapshotChanged={loadSnapshotOnly}
-              />
-            )}
-          </>
-        )}
-      </main>
+              {effectiveTab === 'tickets' && (
+                <div className="lv-stack">
+                  <div className="lv-subtabs" role="tablist" aria-label="Tickets and CAPA views">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={ticketsSubTab === 'tickets'}
+                      className={`lv-subtab lv-touch-target ${ticketsSubTab === 'tickets' ? 'is-active' : ''}`}
+                      onClick={() => setTicketsSubTab('tickets')}
+                    >
+                      Unified Tickets Workbench
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={ticketsSubTab === 'capa'}
+                      className={`lv-subtab lv-touch-target ${ticketsSubTab === 'capa' ? 'is-active' : ''}`}
+                      onClick={() => setTicketsSubTab('capa')}
+                    >
+                      Jira CAPA &amp; 5-Point Gate
+                    </button>
+                  </div>
+                  {ticketsSubTab === 'tickets' ? (
+                    <TicketsWorkbenchView labId={activeLabId} />
+                  ) : snapshot ? (
+                    <CapaHubView
+                      snapshot={snapshot}
+                      projectKey={context.projectKey}
+                      siteUrl={context.siteUrl}
+                      focusedCapaKey={focusedCapaKey}
+                      onSelectCapaKey={setFocusedCapaKey}
+                      onSnapshotChanged={loadSnapshotOnly}
+                    />
+                  ) : (
+                    renderCohortLoaderCard('Load Cohort A to view Jira CAPA Release Gate dossier')
+                  )}
+                </div>
+              )}
+
+              {effectiveTab === 'reviews' && (
+                <WeeklyReviewsView labId={activeLabId} />
+              )}
+
+              {effectiveTab === 'director' && (
+                <DirectorDashboardView labId={activeLabId} />
+              )}
+
+              {effectiveTab === 'readiness' && (
+                snapshot ? (
+                  <AccreditationReadinessView
+                    snapshot={snapshot}
+                    activeSection={readinessSection}
+                    onSelectSection={setReadinessSection}
+                    onSnapshotChanged={loadSnapshotOnly}
+                    onNavigateToCapa={navigateToCapa}
+                  />
+                ) : renderCohortLoaderCard('Load Cohort A to explore CLIA 2025 PT, POCT & Competency')
+              )}
+
+              {effectiveTab === 'setup' && (
+                <div className="lv-stack">
+                  <div className="lv-subtabs" role="tablist" aria-label="Setup and Catalog views">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={setupSubTab === 'catalog'}
+                      className={`lv-subtab lv-touch-target ${setupSubTab === 'catalog' ? 'is-active' : ''}`}
+                      onClick={() => setSetupSubTab('catalog')}
+                    >
+                      Equipment, Panels &amp; CSV Import
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={setupSubTab === 'wizard'}
+                      className={`lv-subtab lv-touch-target ${setupSubTab === 'wizard' ? 'is-active' : ''}`}
+                      onClick={() => setSetupSubTab('wizard')}
+                    >
+                      10-Step Onboarding Wizard
+                    </button>
+                  </div>
+                  {setupSubTab === 'catalog' ? (
+                    <SetupCatalogView labId={activeLabId} />
+                  ) : (
+                    <OnboardingWizardView
+                      labId={activeLabId}
+                      onNavigate={(tab) => {
+                        if (tab === 'people') selectTab('people');
+                        else if (tab === 'stock') selectTab('stock');
+                        else if (tab === 'setup') setSetupSubTab('catalog');
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+
+              {effectiveTab === 'people' && (
+                <PeopleSettingsView labId={activeLabId} />
+              )}
+
+              {effectiveTab === 'audit' && (
+                snapshot ? (
+                  <AuditEvidenceView
+                    snapshot={snapshot}
+                    labId={activeLabId}
+                    onSnapshotChanged={loadSnapshotOnly}
+                  />
+                ) : renderCohortLoaderCard('Load a cohort to inspect SHA-256 Audit Ledger & 12 Reports')
+              )}
+
+              {effectiveTab === 'platform' && <PlatformConsoleView />}
+            </>
+          )}
+
+          <footer className="lv-app-footer lv-no-print">
+            <span>Designed to support ISO 15189-style record keeping and review.</span>
+            <span>Runs on Atlassian · Zero external egress · Zero patient PHI</span>
+          </footer>
+        </main>
+      </div>
+
+      {/* Mobile bottom tab bar */}
+      <nav className="lv-bottom-bar lv-no-print" aria-label="Mobile quick navigation">
+        {mobilePrimary.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`lv-bottom-tab ${effectiveTab === item.id ? 'is-active' : ''}`}
+            onClick={() => selectTab(item.id)}
+          >
+            {renderIconForTab(item.id)}
+            <span>{item.shortLabel}</span>
+          </button>
+        ))}
+        <button
+          type="button"
+          className={`lv-bottom-tab ${mobileMoreOpen ? 'is-active' : ''}`}
+          aria-expanded={mobileMoreOpen}
+          onClick={() => setMobileMoreOpen((v) => !v)}
+        >
+          <DatabaseIcon size={15} />
+          <span>More</span>
+        </button>
+      </nav>
+
+      {mobileMoreOpen && (
+        <div className="lv-mobile-more-sheet lv-no-print" role="dialog" aria-label="More LabVigil modules">
+          {visibleNavItems
+            .filter((n) => !mobilePrimaryIds.includes(n.id))
+            .map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`lv-btn lv-touch-target ${effectiveTab === item.id ? 'lv-btn-primary' : ''}`}
+                onClick={() => selectTab(item.id)}
+              >
+                {item.shortLabel}
+              </button>
+            ))}
+        </div>
+      )}
     </div>
   );
 }

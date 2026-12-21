@@ -371,4 +371,14 @@ export const qmsApi = {
     callQms<{ ok: true; eventType: string; muted: boolean }>('updateNotificationPreference', { labId, eventType, muted }),
   listRecentJobRuns: (labId: string) =>
     callQms<{ ok: true; jobs: Array<{ id: string; jobName: string; windowKey: string; status: string; startedAt: string; finishedAt: string | null }> }>('listRecentJobRuns', { labId }),
+  // M9
+  getCurrentLabContext: () =>
+    callQms<{
+      ok: true;
+      activeLabId: string;
+      labs: Array<{ id: string; name: string; status: string; timezone: string }>;
+      role: PresetRole;
+      isPlatformAdmin: boolean;
+      capabilities: string[];
+    }>('getCurrentLabContext'),
 };

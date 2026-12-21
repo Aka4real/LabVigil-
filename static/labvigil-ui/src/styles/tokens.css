@@ -373,17 +373,17 @@ textarea:focus-visible {
 }
 
 .lv-triage-strip.is-warn {
-  background: linear-gradient(90deg, #FFF9EE 0%, #FFFFFF 38%);
+  background: linear-gradient(90deg, var(--lv-warn-bg) 0%, var(--lv-surface) 44%);
   border-color: var(--lv-warn-border);
 }
 
 .lv-triage-strip.is-critical {
-  background: linear-gradient(90deg, #FEF3F3 0%, #FFFFFF 38%);
+  background: linear-gradient(90deg, var(--lv-danger-bg) 0%, var(--lv-surface) 44%);
   border-color: var(--lv-danger-border);
 }
 
 .lv-triage-strip.is-clear {
-  background: linear-gradient(90deg, #EFFAF4 0%, #FFFFFF 38%);
+  background: linear-gradient(90deg, var(--lv-ok-bg) 0%, var(--lv-surface) 44%);
   border-color: var(--lv-ok-border);
 }
 
@@ -1894,7 +1894,80 @@ textarea:focus-visible {
   }
 
   .lv-shell-with-bottom-bar {
-    padding-bottom: 76px;
+    padding-bottom: 84px;
+  }
+}
+
+.lv-grid-2col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.lv-grid-3col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.lv-mobile-more-sheet {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  bottom: 66px;
+  z-index: 55;
+  background: var(--lv-surface);
+  border: 1px solid var(--lv-border-strong);
+  border-radius: var(--lv-radius-lg);
+  box-shadow: var(--lv-shadow-lg);
+  padding: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.lv-app-footer {
+  margin-top: 24px;
+  padding: 14px 0 8px;
+  border-top: 1px solid var(--lv-border-subtle);
+  font-size: 12px;
+  color: var(--lv-text-muted);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .lv-topbar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .lv-header-controls {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .lv-grid-2col,
+  .lv-grid-3col,
+  .lv-feature-highlights {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lv-btn,
+  .lv-input,
+  .lv-select {
+    min-height: 44px;
+  }
+
+  .lv-shell {
+    padding: 14px 12px 84px;
+  }
+
+  .lv-header-inner {
+    padding: 12px 12px 8px;
   }
 }
 
@@ -1902,6 +1975,7 @@ textarea:focus-visible {
   .lv-header-surface,
   .lv-sidebar,
   .lv-bottom-bar,
+  .lv-mobile-more-sheet,
   .lv-no-print {
     display: none !important;
   }

@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { kvs } from '@forge/kvs';
 import {
   AuditLedgerEntry,
+  canonicalJsonStringify,
   createAuditLedgerEntry,
   GENESIS_HASH,
   verifyAuditChain,
@@ -15,6 +17,7 @@ import {
   evaluateStaffCompetency,
 } from '../engine/competency';
 import { evaluateReagentLotVerification } from '../engine/ep26Drift';
+import { investigateFailure, InvestigationResult } from '../engine/investigator';
 import { evaluateLookbackAccession } from '../engine/rcvLookback';
 import {
   evaluateCatalogAssaySigma,
@@ -27,9 +30,10 @@ import {
   WestgardPolicyConfig,
   WestgardRuleKey,
 } from '../engine/types';
-import { evaluateQcRun } from '../engine/westgard';
+import { evaluateQcRun, evaluateRun, RunPoint } from '../engine/westgard';
 import { ensureSchemaReady } from '../storage/migrations';
 import {
+  batchInsert,
   CapaLookbackSpecimenRecord,
   CapaRecord,
   countTableRows,
@@ -55,10 +59,16 @@ import {
   QcRunRecord,
   ReagentLotRecord,
   ReagentLtlvStudyRecord,
+  SqlPrimitive,
   StaffCompetencyRecord,
+  toMySqlDateTime,
   truncateAllTables,
 } from '../storage/repo';
 import { createCapaIssue, findDefaultProjectKey, JiraAuthMode } from './jiraClient';
+import { DEFAULT_LAB_SETTINGS } from './onboardingService';
+
+export type DemoCohortId = 'COHORT_A' | 'COHORT_B';
+export const COHORT_B_LAB_ID = 'lab-demo-diagnostics';
 
 export const SEED_STATUS_KEY = 'seed:status';
 export const SEED_LOCK_KEY = 'seed:lock';
@@ -119,6 +129,7 @@ export interface PreCreatedJiraIssue {
 
 export interface SeedDemoOptions {
   readonly force?: boolean;
+  readonly cohort?: DemoCohortId;
   readonly projectKey?: string;
   readonly actorAccountId?: string;
   readonly createJiraIssue?: boolean;
@@ -127,6 +138,7 @@ export interface SeedDemoOptions {
 
 export interface SeedStatusRecord {
   readonly seeded: boolean;
+  readonly cohort?: DemoCohortId;
   readonly datasetVersion: string;
   readonly seededAt: string;
   readonly durationMs: number;
@@ -1612,93 +1624,707 @@ export async function seedDemoData(options: SeedDemoOptions = {}): Promise<SeedD
     // 1. Clean any prior demo/partial state before batch inserting
     await truncateAllTables();
 
-    // 2. Reuse pre-created interactive Jira CAPA if supplied, otherwise try asApp discovery
-    let jiraIssueKey = 'LAB-1';
-    let jiraIssueId = '10001';
-    let jiraIssueCreated = false;
-
-    if (options.preCreatedJiraIssue?.issueKey && options.preCreatedJiraIssue?.issueId) {
-      jiraIssueKey = options.preCreatedJiraIssue.issueKey;
-      jiraIssueId = options.preCreatedJiraIssue.issueId;
-      jiraIssueCreated = true;
-    } else if (options.createJiraIssue !== false) {
-      const created = await createSeedDemoCapaIssue({
-        projectKey: options.projectKey,
-        authMode: 'asApp',
-      });
-      if (created) {
-        jiraIssueKey = created.issueKey;
-        jiraIssueId = created.issueId;
-        jiraIssueCreated = true;
-      } else {
-        console.warn(
-          '[LabVigil][Seeder] Continuing with synthetic key LAB-1 because Jira CAPA creation was unavailable.',
-        );
-      }
+    if (options.cohort === 'COHORT_B') {
+      const ds = buildCohortBDataset({ actorAccountId });
+      const counts = await persistCohortBDataset(ds);
+      const chainCheck = verifyAuditChain(ds.auditEntries);
+      const statusRecord: SeedStatusRecord = {
+        seeded: true,
+        cohort: 'COHORT_B',
+        datasetVersion: `${SEED_DATASET_VERSION}-cohort-b`,
+        seededAt: new Date().toISOString(),
+        durationMs: Date.now() - startedAt,
+        jiraIssueKey: 'TKT-0001',
+        jiraIssueId: 'tkt-b-alt-001',
+        jiraIssueCreated: false,
+        auditChainStatus: chainCheck.status,
+        counts,
+      };
+      await kvs.set(SEED_STATUS_KEY, statusRecord);
+      return { ...statusRecord, status: 'SEEDED' };
     }
 
-    // 3. Build deterministic synthetic dataset via pure src/engine modules
-    const dataset = buildSyntheticDemoDataset({
-      jiraIssueKey,
-      jiraIssueId,
-      actorAccountId,
-    });
-
-    // 4. Execute 12 single-statement multi-row batch INSERTs (fast, TiDB-compliant)
-    await insertAssaysBatch(dataset.assays);
-    await insertControlLotsBatch(dataset.controlLots);
-    await insertControlLimitVersionsBatch(dataset.limitVersions);
-    await insertReagentLotsBatch(dataset.reagentLots);
-    await insertLtlvStudiesBatch(dataset.ltlvStudies);
-    await insertQcRunsBatch(dataset.qcRuns);
-    await insertPtEventsBatch(dataset.ptEvents);
-    await insertEnvSensorLogsBatch(dataset.envLogs);
-    await insertStaffCompetenciesBatch(dataset.staffCompetencies);
-    await insertCapaRecordsBatch(dataset.capaRecords);
-    await insertLookbackSpecimensBatch(dataset.lookbackSpecimens);
-    await insertAuditEntriesBatch(dataset.auditEntries);
-
-    const chainCheck = verifyAuditChain(dataset.auditEntries);
-    const counts: Partial<Record<LabVigilTableName, number>> = {
-      lab_assays: dataset.assays.length,
-      qc_control_lots: dataset.controlLots.length,
-      qc_control_limit_versions: dataset.limitVersions.length,
-      qc_runs: dataset.qcRuns.length,
-      reagent_lots: dataset.reagentLots.length,
-      reagent_ltlv_studies: dataset.ltlvStudies.length,
-      pt_events: dataset.ptEvents.length,
-      env_sensors_logs: dataset.envLogs.length,
-      staff_competencies: dataset.staffCompetencies.length,
-      capa_records: dataset.capaRecords.length,
-      capa_lookback_specimens: dataset.lookbackSpecimens.length,
-      audit_ledger: dataset.auditEntries.length,
-    };
-
-    const statusRecord: SeedStatusRecord = {
-      seeded: true,
-      datasetVersion: SEED_DATASET_VERSION,
-      seededAt: new Date().toISOString(),
-      durationMs: Date.now() - startedAt,
-      jiraIssueKey,
-      jiraIssueId,
-      jiraIssueCreated,
-      auditChainStatus: chainCheck.status,
-      counts,
-    };
-
-    await kvs.set(SEED_STATUS_KEY, statusRecord);
-
-    return {
-      ...statusRecord,
-      status: 'SEEDED',
-    };
+    const result = await seedCohortAData(options, startedAt, actorAccountId);
+    return result;
   } finally {
     await releaseSeedLock();
   }
 }
 
+function createMulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state += 0x6d2b79f5;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function gaussianRandom(rand: () => number): number {
+  const u1 = Math.max(1e-7, rand());
+  const u2 = rand();
+  return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+}
+
+function addDaysIso(baseIso: string, deltaDays: number): string {
+  const d = new Date(baseIso);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return normalizeSecondPrecisionIso(d.toISOString());
+}
+
+function dateOnly(iso: string): string {
+  return iso.slice(0, 10);
+}
+
+export interface CohortBDataset {
+  labId: string;
+  labRow: readonly SqlPrimitive[];
+  platformAdmins: Array<readonly SqlPrimitive[]>;
+  memberships: Array<readonly SqlPrimitive[]>;
+  departments: Array<readonly SqlPrimitive[]>;
+  instruments: Array<readonly SqlPrimitive[]>;
+  instrumentSlots: Array<readonly SqlPrimitive[]>;
+  analytes: Array<readonly SqlPrimitive[]>;
+  testPanels: Array<readonly SqlPrimitive[]>;
+  panelAnalytes: Array<readonly SqlPrimitive[]>;
+  labAssays: Array<readonly SqlPrimitive[]>;
+  controlLots: Array<readonly SqlPrimitive[]>;
+  limitVersions: Array<readonly SqlPrimitive[]>;
+  reagentLots: Array<readonly SqlPrimitive[]>;
+  inventoryProducts: Array<readonly SqlPrimitive[]>;
+  productAssays: Array<readonly SqlPrimitive[]>;
+  inventoryLots: Array<readonly SqlPrimitive[]>;
+  stockLedger: Array<readonly SqlPrimitive[]>;
+  stockAlerts: Array<readonly SqlPrimitive[]>;
+  calibrations: Array<readonly SqlPrimitive[]>;
+  qcEvents: Array<readonly SqlPrimitive[]>;
+  qcRuns: Array<readonly SqlPrimitive[]>;
+  qcValues: Array<readonly SqlPrimitive[]>;
+  weeklyReviews: Array<readonly SqlPrimitive[]>;
+  tickets: Array<readonly SqlPrimitive[]>;
+  auditEntries: AuditLedgerEntry[];
+  storyInvestigations: {
+    reagentShiftAlt: InvestigationResult;
+    controlDeteriorationAlp: InvestigationResult;
+    badCalibrationChol: InvestigationResult;
+  };
+}
+
 /**
- * Cleanly wipes all 12 Forge SQL tables and clears KVS seed markers so the demo
+ * Pure deterministic Cohort B builder:
+ * Demo Diagnostics Lab (Selectra ProM + AutoBio AutoLumo A2000),
+ * all 8 staff roles, 60 days of QC runs with 3 planted diagnostic stories,
+ * 1 reagent lot at 8% remaining, 1 lot expiring in 12 days,
+ * 1 signed weekly review, 1 pending weekly review, 1 open escalation ticket,
+ * 1 unacknowledged low-stock alert, and a verified SHA-256 audit chain.
+ */
+export function buildCohortBDataset(params: {
+  actorAccountId: string;
+  referenceIso?: string;
+}): CohortBDataset {
+  const actor = params.actorAccountId || 'staff-director-01';
+  const refIso = normalizeSecondPrecisionIso(params.referenceIso ?? '2026-12-01T08:00:00Z');
+  const refSql = toMySqlDateTime(refIso);
+  const labId = COHORT_B_LAB_ID;
+  const rand = createMulberry32(20261201);
+
+  const labRow: readonly SqlPrimitive[] = [
+    labId,
+    'Demo Diagnostics Lab',
+    'demo-diagnostics-lab',
+    'DDL-001',
+    'ACC-ISO-2026-B',
+    'ISO 15189:2022',
+    'NG',
+    'Africa/Lagos',
+    'Clinical Diagnostic',
+    JSON.stringify(['Chemical Pathology', 'Immunoassay']),
+    JSON.stringify(DEFAULT_LAB_SETTINGS),
+    JSON.stringify({ completedSteps: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], lastStep: 10 }),
+    'live',
+    'standard',
+    0,
+    refSql,
+    1,
+    refSql,
+    actor,
+    refSql,
+  ];
+
+  const platformAdmins: Array<readonly SqlPrimitive[]> = [
+    ['pa-cohort-b-actor', actor, 'Platform Admin', 1, refSql, actor],
+  ];
+
+  const roleSpecs = [
+    { id: 'mem-b-dir', userId: 'staff-director-01', name: 'Lab Director', role: 'director', dept: 'Leadership' },
+    { id: 'mem-b-dep', userId: 'staff-deputy-01', name: 'Deputy Director', role: 'deputy_director', dept: 'Leadership' },
+    { id: 'mem-b-qm', userId: 'staff-qm-01', name: 'Quality Manager', role: 'quality_manager', dept: 'Quality' },
+    { id: 'mem-b-sr', userId: 'staff-srsci-01', name: 'Senior Scientist Bench A', role: 'senior_scientist', dept: 'Chemical Pathology' },
+    { id: 'mem-b-sci', userId: 'staff-sci-01', name: 'Medical Lab Scientist', role: 'scientist', dept: 'Chemical Pathology' },
+    { id: 'mem-b-new', userId: 'staff-intern-01', name: 'New Scientist Intern', role: 'new_scientist', dept: 'Chemical Pathology' },
+    { id: 'mem-b-tech', userId: 'staff-tech-01', name: 'Lab Technician', role: 'technician', dept: 'Chemical Pathology' },
+    { id: 'mem-b-inv', userId: 'staff-inv-01', name: 'Inventory Officer', role: 'inventory_officer', dept: 'Stores' },
+  ];
+  const memberships: Array<readonly SqlPrimitive[]> = roleSpecs.map((r) => [
+    r.id, labId, r.userId, r.name, r.role.replace(/_/g, ' '), r.dept, r.role, 'active',
+    JSON.stringify(['Chemical Pathology', 'Immunoassay']),
+    JSON.stringify(['inst-selectra-prom', 'inst-autobio-a2000']),
+    JSON.stringify({}),
+    actor, 1, refSql, actor, refSql,
+  ]);
+  if (!roleSpecs.some((r) => r.userId === actor)) {
+    memberships.push([
+      'mem-b-actor', labId, actor, 'Workspace Director', 'director', 'Leadership', 'director', 'active',
+      JSON.stringify(['Chemical Pathology', 'Immunoassay']),
+      JSON.stringify(['inst-selectra-prom', 'inst-autobio-a2000']),
+      JSON.stringify({}),
+      actor, 1, refSql, actor, refSql,
+    ]);
+  }
+
+  const departments: Array<readonly SqlPrimitive[]> = [
+    ['dept-b-chem', labId, 'CHEM_PATH', 'Chemical Pathology', 1, refSql, actor],
+    ['dept-b-immuno', labId, 'IMMUNO', 'Immunoassay', 1, refSql, actor],
+  ];
+
+  const instruments: Array<readonly SqlPrimitive[]> = [
+    ['inst-selectra-prom', labId, 'Selectra ProM', 'SEL-01', 'ELITechGroup', 'Selectra ProM', 'SN-SEL-2601', 'chemistry', 'Chemical Pathology', 'Main Bench A', JSON.stringify([1, 2, 3, 4, 5, 6]), 'active', 1, refSql, actor, refSql],
+    ['inst-autobio-a2000', labId, 'AutoBio AutoLumo A2000', 'BIO-01', 'Autobio Diagnostics', 'AutoLumo A2000 Plus', 'SN-BIO-2601', 'immunoassay', 'Immunoassay', 'Immunoassay Bench B', JSON.stringify([1, 2, 3, 4, 5, 6]), 'active', 1, refSql, actor, refSql],
+  ];
+
+  const instrumentSlots: Array<readonly SqlPrimitive[]> = [
+    ['slot-sel-am', labId, 'inst-selectra-prom', 'Morning 08:00', '08:00', 60, 'daily', 1, refSql, actor],
+    ['slot-sel-pm', labId, 'inst-selectra-prom', 'Afternoon 14:00', '14:00', 60, 'daily', 1, refSql, actor],
+    ['slot-bio-am', labId, 'inst-autobio-a2000', 'Morning 08:30', '08:30', 60, 'daily', 1, refSql, actor],
+  ];
+
+  const analyteDefs = [
+    { id: 'an-alt', code: 'ALT', name: 'Alanine Aminotransferase', unit: 'U/L', dept: 'Chemical Pathology', calc: 0, panel: 'LFT', inst: 'inst-selectra-prom', mean1: 42, sd1: 2.0, mean2: 140, sd2: 5.0, tea: 15 },
+    { id: 'an-ast', code: 'AST', name: 'Aspartate Aminotransferase', unit: 'U/L', dept: 'Chemical Pathology', calc: 0, panel: 'LFT', inst: 'inst-selectra-prom', mean1: 38, sd1: 1.8, mean2: 155, sd2: 5.2, tea: 15 },
+    { id: 'an-alp', code: 'ALP', name: 'Alkaline Phosphatase', unit: 'U/L', dept: 'Chemical Pathology', calc: 0, panel: 'LFT', inst: 'inst-selectra-prom', mean1: 85, sd1: 4.0, mean2: 260, sd2: 10.0, tea: 20 },
+    { id: 'an-tbil', code: 'TBIL', name: 'Total Bilirubin', unit: 'umol/L', dept: 'Chemical Pathology', calc: 0, panel: 'LFT', inst: 'inst-selectra-prom', mean1: 14, sd1: 0.7, mean2: 68, sd2: 2.8, tea: 20 },
+    { id: 'an-alb', code: 'ALB', name: 'Albumin', unit: 'g/L', dept: 'Chemical Pathology', calc: 0, panel: 'LFT', inst: 'inst-selectra-prom', mean1: 40, sd1: 1.1, mean2: 26, sd2: 0.8, tea: 8 },
+    { id: 'an-glob', code: 'GLOB', name: 'Globulin (Calculated)', unit: 'g/L', dept: 'Chemical Pathology', calc: 1, panel: 'LFT', inst: 'inst-selectra-prom', mean1: 0, sd1: 0, mean2: 0, sd2: 0, tea: 0 },
+    { id: 'an-ag', code: 'AG_RATIO', name: 'A/G Ratio (Calculated)', unit: 'ratio', dept: 'Chemical Pathology', calc: 1, panel: 'LFT', inst: 'inst-selectra-prom', mean1: 0, sd1: 0, mean2: 0, sd2: 0, tea: 0 },
+    { id: 'an-chol', code: 'CHOL', name: 'Total Cholesterol', unit: 'mmol/L', dept: 'Chemical Pathology', calc: 0, panel: 'FLP', inst: 'inst-selectra-prom', mean1: 4.1, sd1: 0.12, mean2: 6.8, sd2: 0.2, tea: 10 },
+    { id: 'an-tg', code: 'TG', name: 'Triglycerides', unit: 'mmol/L', dept: 'Chemical Pathology', calc: 0, panel: 'FLP', inst: 'inst-selectra-prom', mean1: 1.1, sd1: 0.05, mean2: 2.9, sd2: 0.12, tea: 15 },
+    { id: 'an-hdl', code: 'HDL', name: 'HDL Cholesterol', unit: 'mmol/L', dept: 'Chemical Pathology', calc: 0, panel: 'FLP', inst: 'inst-selectra-prom', mean1: 1.0, sd1: 0.05, mean2: 2.1, sd2: 0.09, tea: 20 },
+    { id: 'an-ldl', code: 'LDL', name: 'Calculated LDL (Friedewald)', unit: 'mmol/L', dept: 'Chemical Pathology', calc: 1, panel: 'FLP', inst: 'inst-selectra-prom', mean1: 0, sd1: 0, mean2: 0, sd2: 0, tea: 0 },
+    { id: 'an-tsh', code: 'TSH', name: 'Thyroid-Stimulating Hormone', unit: 'mIU/L', dept: 'Immunoassay', calc: 0, panel: 'THYROID', inst: 'inst-autobio-a2000', mean1: 1.2, sd1: 0.06, mean2: 14.0, sd2: 0.55, tea: 15 },
+    { id: 'an-ft4', code: 'FT4', name: 'Free Thyroxine', unit: 'pmol/L', dept: 'Immunoassay', calc: 0, panel: 'THYROID', inst: 'inst-autobio-a2000', mean1: 14.0, sd1: 0.65, mean2: 34.0, sd2: 1.4, tea: 15 },
+    { id: 'an-ft3', code: 'FT3', name: 'Free Triiodothyronine', unit: 'pmol/L', dept: 'Immunoassay', calc: 0, panel: 'THYROID', inst: 'inst-autobio-a2000', mean1: 4.4, sd1: 0.2, mean2: 11.5, sd2: 0.5, tea: 15 },
+  ];
+
+  const analytes: Array<readonly SqlPrimitive[]> = analyteDefs.map((a) => [
+    a.id, labId, a.code, a.name, a.unit, a.dept, a.calc, refSql, actor,
+  ]);
+  const testPanels: Array<readonly SqlPrimitive[]> = [
+    ['panel-b-lft', labId, 'inst-selectra-prom', 'LFT', 'Liver Function Test', 'Chemical Pathology', refSql, actor],
+    ['panel-b-flp', labId, 'inst-selectra-prom', 'FLP', 'Fasting Lipid Profile', 'Chemical Pathology', refSql, actor],
+    ['panel-b-thyroid', labId, 'inst-autobio-a2000', 'THYROID', 'Thyroid Function Panel', 'Immunoassay', refSql, actor],
+  ];
+  const panelMap: Record<string, string> = { LFT: 'panel-b-lft', FLP: 'panel-b-flp', THYROID: 'panel-b-thyroid' };
+  const panelAnalytes: Array<readonly SqlPrimitive[]> = analyteDefs.map((a, idx) => [
+    `pa-b-${idx + 1}`, labId, panelMap[a.panel]!, a.id, idx + 1,
+  ]);
+
+  const routineAssays = analyteDefs.filter((a) => a.calc === 0);
+  const labAssays: Array<readonly SqlPrimitive[]> = [];
+  const controlLots: Array<readonly SqlPrimitive[]> = [];
+  const limitVersions: Array<readonly SqlPrimitive[]> = [];
+  const reagentLots: Array<readonly SqlPrimitive[]> = [];
+  const inventoryProducts: Array<readonly SqlPrimitive[]> = [];
+  const productAssays: Array<readonly SqlPrimitive[]> = [];
+  const inventoryLots: Array<readonly SqlPrimitive[]> = [];
+  const stockLedger: Array<readonly SqlPrimitive[]> = [];
+  const stockAlerts: Array<readonly SqlPrimitive[]> = [];
+  const calibrations: Array<readonly SqlPrimitive[]> = [];
+  const qcEvents: Array<readonly SqlPrimitive[]> = [];
+  const qcRuns: Array<readonly SqlPrimitive[]> = [];
+  const qcValues: Array<readonly SqlPrimitive[]> = [];
+
+  const ctlL2OpenedIso = addDaysIso(refIso, -35);
+  const ctlL2OpenExpDate = dateOnly(addDaysIso(refIso, -5));
+  const lot12DayExpDate = dateOnly(addDaysIso(refIso, 12));
+  const farExpDate = dateOnly(addDaysIso(refIso, 240));
+  const day52Iso = addDaysIso(refIso, -8);
+  const day55Iso = addDaysIso(refIso, -5);
+
+  const sharedCtlL1Id = 'ctl-selectra-l1';
+  const sharedCtlL2Id = 'ctl-selectra-l2';
+  const sharedCtlImmunoL1 = 'ctl-autobio-l1';
+  const sharedCtlImmunoL2 = 'ctl-autobio-l2';
+
+  // Control & calibrator products
+  inventoryProducts.push(
+    ['prod-b-ctl-chem', labId, 'control', 'Selectra Multi-Level Control', 'ELITechGroup', 'CTL-SEL-MULTI', JSON.stringify(['inst-selectra-prom']), '2-8°C', 'FRIDGE-1', 100, 'tests', 30, 20, 25, 10, 7, 'ELITech', 2, 85, 'USD', 'active', refSql, actor, refSql],
+    ['prod-b-cal-chem', labId, 'calibrator', 'Selectra Multi-Calibrator', 'ELITechGroup', 'CAL-SEL-01', JSON.stringify(['inst-selectra-prom']), '2-8°C', 'FRIDGE-1', 50, 'tests', 30, 10, 25, 10, 7, 'ELITech', 1, 120, 'USD', 'active', refSql, actor, refSql],
+  );
+  inventoryLots.push(
+    ['invlot-b-ctl-l2', labId, 'prod-b-ctl-chem', 'control', 'SEL-CTL-L2-OLD', 'ELITech', toMySqlDateTime(addDaysIso(refIso, -90)), 'staff-tech-01', 1, 100, farExpDate, toMySqlDateTime(ctlL2OpenedIso), toMySqlDateTime(ctlL2OpenedIso), 30, ctlL2OpenExpDate, 'Bench Fridge 1', 'FRIDGE-1', 'inst-selectra-prom', 'in_use', 'staff-sci-01', toMySqlDateTime(addDaysIso(refIso, -85)), '[]', 1, refSql, actor, refSql],
+    ['invlot-b-cal-01', labId, 'prod-b-cal-chem', 'calibrator', 'CAL-SEL-26-02', 'ELITech', toMySqlDateTime(addDaysIso(refIso, -20)), 'staff-tech-01', 1, 50, farExpDate, toMySqlDateTime(addDaysIso(refIso, -10)), toMySqlDateTime(addDaysIso(refIso, -10)), 30, dateOnly(addDaysIso(refIso, 20)), 'Bench Fridge 1', 'FRIDGE-1', 'inst-selectra-prom', 'in_use', 'staff-sci-01', toMySqlDateTime(addDaysIso(refIso, -18)), '[]', 1, refSql, actor, refSql],
+  );
+  stockLedger.push(
+    ['sl-b-ctl-l2-in', labId, 'invlot-b-ctl-l2', toMySqlDateTime(addDaysIso(refIso, -90)), 'receive', 100, 'lot_receive', 'invlot-b-ctl-l2', 'staff-tech-01', 'Initial receive', null, refSql],
+    ['sl-b-cal-in', labId, 'invlot-b-cal-01', toMySqlDateTime(addDaysIso(refIso, -20)), 'receive', 50, 'lot_receive', 'invlot-b-cal-01', 'staff-tech-01', 'Initial receive', null, refSql],
+  );
+
+  let runCounter = 0;
+  let evtCounter = 0;
+  let valCounter = 0;
+
+  routineAssays.forEach((a, idx) => {
+    const assayId = `assay-b-${a.code.toLowerCase()}`;
+    const prodId = `prod-b-${a.code.toLowerCase()}`;
+    const lotOldId = `invlot-b-${a.code.toLowerCase()}-1`;
+    const lotNewId = `invlot-b-${a.code.toLowerCase()}-2`;
+    const isAltOrAst = a.code === 'ALT' || a.code === 'AST';
+    const isStory2 = a.code === 'ALP' || a.code === 'TBIL' || a.code === 'ALB';
+    const isChol = a.code === 'CHOL';
+    const lockStatus = isAltOrAst || isStory2 || isChol ? 'OUT_OF_CONTROL' : 'IN_CONTROL';
+
+    labAssays.push([
+      assayId, a.code, a.name, a.dept,
+      a.inst === 'inst-selectra-prom' ? 'Selectra ProM' : 'AutoBio AutoLumo A2000',
+      0, null, 'CLIA_2025', a.tea, 0.5, 2.5, 5.0, 4.2, 0.9,
+      'CLASSIC_MULTIRULE', JSON.stringify(['1_2s', '1_3s', 'R_4s', '2_2s', '4_1s', '10_x']),
+      'v1', 2, 0, lockStatus, 1, refSql,
+      labId, a.inst, a.id, 'Photometric/CLIA', 'Automated Chemistry', a.unit, 2, null, null, 30, 28, null, prodId, 'prod-b-cal-chem',
+      lockStatus === 'IN_CONTROL' ? 'RELEASED' : 'HOLD_QC_FAILURE', 1,
+    ]);
+
+    const ctlL1Id = a.inst === 'inst-selectra-prom' ? sharedCtlL1Id : sharedCtlImmunoL1;
+    const ctlL2Id = a.inst === 'inst-selectra-prom' ? sharedCtlL2Id : sharedCtlImmunoL2;
+    controlLots.push(
+      [`cl-b-${idx}-1`, assayId, 'Multi-Level Control L1', 'ELITechGroup', 1, ctlL1Id, '2026-09-01', farExpDate, toMySqlDateTime(addDaysIso(refIso, -90)), null, 1, labId, toMySqlDateTime(addDaysIso(refIso, -10)), toMySqlDateTime(addDaysIso(refIso, -10)), 30, dateOnly(addDaysIso(refIso, 20)), 'in_use'],
+      [`cl-b-${idx}-2`, assayId, 'Multi-Level Control L2', 'ELITechGroup', 2, ctlL2Id, '2026-09-01', farExpDate, toMySqlDateTime(addDaysIso(refIso, -90)), null, 1, labId, toMySqlDateTime(ctlL2OpenedIso), toMySqlDateTime(ctlL2OpenedIso), 30, ctlL2OpenExpDate, 'in_use'],
+    );
+    const lim1Id = `lim-b-${idx}-1`;
+    const lim2Id = `lim-b-${idx}-2`;
+    limitVersions.push(
+      [lim1Id, `cl-b-${idx}-1`, assayId, 1, a.mean1, a.sd1, 'LAB_20PT', 20, toMySqlDateTime(addDaysIso(refIso, -90)), null, 'staff-srsci-01', toMySqlDateTime(addDaysIso(refIso, -88)), labId, 'lab_established', '20pt', 20, 'staff-srsci-01', 'Initial baseline'],
+      [lim2Id, `cl-b-${idx}-2`, assayId, 2, a.mean2, a.sd2, 'LAB_20PT', 20, toMySqlDateTime(addDaysIso(refIso, -90)), null, 'staff-srsci-01', toMySqlDateTime(addDaysIso(refIso, -88)), labId, 'lab_established', '20pt', 20, 'staff-srsci-01', 'Initial baseline'],
+    );
+
+    reagentLots.push(
+      [`rlot-b-${a.code.toLowerCase()}-1`, assayId, `LOT-${a.code}-OLD`, 'ELITechGroup', 1, 'FRIDGE-1', toMySqlDateTime(addDaysIso(refIso, -70)), isAltOrAst ? toMySqlDateTime(day52Iso) : null, farExpDate, isAltOrAst ? 'RETIRED' : 'ACTIVE', 0, 0, labId, toMySqlDateTime(addDaysIso(refIso, -70)), toMySqlDateTime(addDaysIso(refIso, -70)), 28, dateOnly(addDaysIso(refIso, 15))],
+    );
+    if (isAltOrAst) {
+      reagentLots.push(
+        [`rlot-b-${a.code.toLowerCase()}-2`, assayId, 'LOT-LFT-SHIFT-26', 'ELITechGroup', 2, 'FRIDGE-1', toMySqlDateTime(day52Iso), null, farExpDate, 'ACTIVE', 2.4, 2.4, labId, toMySqlDateTime(day52Iso), toMySqlDateTime(day52Iso), 28, dateOnly(addDaysIso(refIso, 20))],
+      );
+    }
+
+    inventoryProducts.push([
+      prodId, labId, 'reagent', `${a.code} Reagent Kit`, a.inst === 'inst-selectra-prom' ? 'ELITechGroup' : 'Autobio', `RG-${a.code}-500`,
+      JSON.stringify([a.inst]), '2-8°C', 'FRIDGE-1', 500, 'tests', 28, 125, 25, 10, 7, 'Regional Diagnostics Supply', 2, 45, 'USD', 'active', refSql, actor, refSql,
+    ]);
+    productAssays.push([`passay-b-${idx}`, labId, prodId, assayId, 1, 2]);
+
+    const expDateForOld = a.code === 'TBIL' ? lot12DayExpDate : farExpDate;
+    inventoryLots.push([
+      lotOldId, labId, prodId, 'reagent', `RG-${a.code}-2601`, 'Regional Diagnostics Supply',
+      toMySqlDateTime(addDaysIso(refIso, -70)), 'staff-tech-01', 1, 500, expDateForOld,
+      toMySqlDateTime(addDaysIso(refIso, -60)), toMySqlDateTime(addDaysIso(refIso, -60)), 28, dateOnly(addDaysIso(refIso, 20)),
+      'Reagent Carousel A', 'FRIDGE-1', a.inst, 'in_use', 'staff-sci-01', toMySqlDateTime(addDaysIso(refIso, -68)), '[]', 1, refSql, actor, refSql,
+    ]);
+    stockLedger.push([
+      `sl-b-${a.code.toLowerCase()}-in`, labId, lotOldId, toMySqlDateTime(addDaysIso(refIso, -70)), 'receive', 500, 'lot_receive', lotOldId, 'staff-tech-01', 'Initial receive', null, refSql,
+    ]);
+    if (a.code === 'ALP') {
+      // Exactly 8% remaining (500 received - 460 used = 40 remaining)
+      stockLedger.push([
+        'sl-b-alp-use', labId, lotOldId, toMySqlDateTime(addDaysIso(refIso, -1)), 'patient_tally', -460, 'tally', 'alp-60d-tally', 'staff-sci-01', '60-day cumulative usage', null, refSql,
+      ]);
+      stockAlerts.push([
+        'sa-b-alp-low', labId, lotOldId, 'low_stock_critical', 'critical', 'pct_10', 'ALP reagent lot RG-ALP-2601 is at 8% remaining (40/500 tests).', null, null, 1, refSql,
+      ]);
+    } else if (a.code === 'TBIL') {
+      stockAlerts.push([
+        'sa-b-tbil-exp', labId, lotOldId, 'lot_expiring_14d', 'high', 'exp_14d', `TBIL reagent lot RG-TBIL-2601 expires in 12 days (${lot12DayExpDate}).`, null, null, 0, refSql,
+      ]);
+    } else {
+      stockLedger.push([
+        `sl-b-${a.code.toLowerCase()}-use`, labId, lotOldId, toMySqlDateTime(addDaysIso(refIso, -2)), 'qc_use', -120, 'qc_batch', `b-${a.code}-60d`, 'staff-sci-01', '60-day QC usage', null, refSql,
+      ]);
+    }
+    if (isAltOrAst) {
+      inventoryLots.push([
+        lotNewId, labId, prodId, 'reagent', 'LOT-LFT-SHIFT-26', 'Regional Diagnostics Supply',
+        toMySqlDateTime(day52Iso), 'staff-tech-01', 1, 500, farExpDate,
+        toMySqlDateTime(day52Iso), toMySqlDateTime(day52Iso), 28, dateOnly(addDaysIso(refIso, 20)),
+        'Reagent Carousel A', 'FRIDGE-1', a.inst, 'in_use', 'staff-sci-01', toMySqlDateTime(day52Iso), '[]', 1, refSql, actor, refSql,
+      ]);
+      stockLedger.push([
+        `sl-b-${a.code.toLowerCase()}-new-in`, labId, lotNewId, toMySqlDateTime(day52Iso), 'receive', 500, 'lot_receive', lotNewId, 'staff-tech-01', 'New lot opened Day 52', null, refSql,
+      ]);
+    }
+
+    // Calibrations (Story 3: CHOL failed calibration on Day 55)
+    calibrations.push([
+      `cal-b-${a.code.toLowerCase()}`, labId, assayId, a.inst, 'invlot-b-cal-01', isAltOrAst ? lotNewId : lotOldId,
+      toMySqlDateTime(isChol ? day55Iso : addDaysIso(refIso, -15)), 'staff-srsci-01',
+      isChol ? 'new_lot' : 'scheduled', 'two_point', isChol ? 1.18 : 1.0, isChol ? 0.965 : 0.998,
+      '[]', 'r² >= 0.995', isChol ? 'failed' : 'passed', isChol ? 'failed' : 'valid',
+      toMySqlDateTime(addDaysIso(refIso, 15)), 'staff-srsci-01', toMySqlDateTime(isChol ? day55Iso : addDaysIso(refIso, -15)),
+      isChol ? 'Slope shifted outside acceptance criteria on Day 55.' : 'Calibration within specification.',
+      '[]', refSql, actor, refSql,
+    ]);
+
+    // 60 days of QC history
+    const historyPts: RunPoint[] = [];
+    for (let day = 1; day <= 60; day += 1) {
+      runCounter += 1;
+      evtCounter += 1;
+      const runIso = addDaysIso(refIso, day - 60);
+      const runSql = toMySqlDateTime(runIso);
+      const runId = `run-b-${String(runCounter).padStart(4, '0')}`;
+      const evtId = `qce-b-${String(evtCounter).padStart(4, '0')}`;
+
+      let z1 = gaussianRandom(rand) * 0.65;
+      let z2 = gaussianRandom(rand) * 0.65;
+      if (isAltOrAst && day >= 52) {
+        // Story 1: Reagent lot shift +1.5 SD on both levels
+        z1 = 1.55 + Math.abs(gaussianRandom(rand)) * 0.35;
+        z2 = 1.6 + Math.abs(gaussianRandom(rand)) * 0.35;
+      } else if (isStory2 && day >= 50) {
+        // Story 2: Control L2 deterioration (vial open 35d > 30d), L1 normal
+        z1 = gaussianRandom(rand) * 0.45;
+        z2 = -1.0 - ((day - 50) / 10) * 1.9;
+      } else if (isChol && day >= 56) {
+        // Story 3: Failed calibration systematic shift on both levels
+        z1 = 2.45 + Math.abs(gaussianRandom(rand)) * 0.25;
+        z2 = 2.5 + Math.abs(gaussianRandom(rand)) * 0.25;
+      } else {
+        z1 = Math.max(-1.8, Math.min(1.8, z1));
+        z2 = Math.max(-1.8, Math.min(1.8, z2));
+      }
+
+      const l1Val = Number((a.mean1 + z1 * a.sd1).toFixed(4));
+      const l2Val = Number((a.mean2 + z2 * a.sd2).toFixed(4));
+      const newRunPts: RunPoint[] = [
+        { level: 1, value: l1Val, z: Number(z1.toFixed(4)), at: runIso, controlLotId: ctlL1Id },
+        { level: 2, value: l2Val, z: Number(z2.toFixed(4)), at: runIso, controlLotId: ctlL2Id },
+      ];
+      const evalRes = evaluateRun(newRunPts, historyPts.slice(-24), [
+        { rule: '1-2s', severity: 'warning' },
+        { rule: '1-3s', severity: 'reject' },
+        { rule: 'R-4s', severity: 'reject' },
+        { rule: '2-2s', severity: 'reject' },
+        { rule: '4-1s', severity: 'reject' },
+        { rule: '10x', severity: 'reject' },
+      ]);
+      const verdict = evalRes.status === 'rejected' ? 'REJECT' : evalRes.status === 'warning' ? 'WARNING' : 'ACCEPT';
+      const warnings = evalRes.fired.filter((f) => f.severity === 'warning').map((f) => ({ rule: f.rule.replace(/-/g, '_'), message: f.plainMessage }));
+      const rejections = evalRes.fired.filter((f) => f.severity === 'reject').map((f) => ({ rule: f.rule.replace(/-/g, '_'), message: f.plainMessage }));
+      historyPts.push(...newRunPts);
+
+      const usedReagentLotId = isAltOrAst && day >= 52 ? `rlot-b-${a.code.toLowerCase()}-2` : `rlot-b-${a.code.toLowerCase()}-1`;
+      qcEvents.push([
+        evtId, labId, assayId, a.inst, a.inst === 'inst-selectra-prom' ? 'slot-sel-am' : 'slot-bio-am',
+        dateOnly(runIso), 'scheduled', runSql, verdict === 'REJECT' ? 'failed' : 'passed', 1,
+        verdict === 'REJECT' ? null : runSql, verdict === 'REJECT' ? null : 'staff-sci-01', runSql, actor, runSql,
+      ]);
+      qcRuns.push([
+        runId, assayId, usedReagentLotId, `cl-b-${idx}-1`, `cl-b-${idx}-2`, lim1Id, lim2Id, 'v1', day, runSql, 'staff-sci-01',
+        l1Val, Number(z1.toFixed(3)), l2Val, Number(z2.toFixed(3)), null, null, verdict,
+        JSON.stringify(warnings), JSON.stringify(rejections),
+        verdict === 'REJECT' ? 'SYSTEMATIC' : null, null, null, null,
+        labId, evtId, `sess-b-${day}`, 1, null, `cal-b-${a.code.toLowerCase()}`, `seed-b-${runId}`, 'scheduled', 0, null,
+      ]);
+      valCounter += 2;
+      qcValues.push(
+        [`qcv-b-${String(valCounter - 1).padStart(5, '0')}`, labId, runId, assayId, 1, `cl-b-${idx}-1`, lim1Id, l1Val, Number(z1.toFixed(4)), 0, null, null, null, null, runSql],
+        [`qcv-b-${String(valCounter).padStart(5, '0')}`, labId, runId, assayId, 2, `cl-b-${idx}-2`, lim2Id, l2Val, Number(z2.toFixed(4)), 0, null, null, null, null, runSql],
+      );
+    }
+  });
+
+  // Evaluate the 3 planted diagnostic stories through pure investigator.ts
+  const reagentShiftAlt = investigateFailure({
+    assayCode: 'ALT',
+    instrumentId: 'inst-selectra-prom',
+    reagentLotId: 'invlot-b-alt-2',
+    controlLotId: sharedCtlL1Id,
+    activeCalibrationId: 'cal-b-alt',
+    firedRules: ['4-1s', '2-2s'],
+    levelZs: [{ level: 1, z: 1.65 }, { level: 2, z: 1.72 }],
+    reagentLotChangedWithin5Runs: true,
+    otherAssaysSameReagentLotAffected: 1,
+    latestCalibrationStatus: 'valid',
+    calibrationDaysSinceLast: 15,
+    calibrationIntervalDays: 30,
+  });
+
+  const controlDeteriorationAlp = investigateFailure({
+    assayCode: 'ALP',
+    instrumentId: 'inst-selectra-prom',
+    reagentLotId: 'invlot-b-alp-1',
+    controlLotId: sharedCtlL2Id,
+    activeCalibrationId: 'cal-b-alp',
+    firedRules: ['2-2s'],
+    levelZs: [{ level: 1, z: 0.12 }, { level: 2, z: -2.85 }],
+    otherAnalytesSameControlLotAffected: 2,
+    controlVialOpenDays: 35,
+    controlOpenStabilityDays: 30,
+    latestCalibrationStatus: 'valid',
+    calibrationDaysSinceLast: 15,
+    calibrationIntervalDays: 30,
+  });
+
+  const badCalibrationChol = investigateFailure({
+    assayCode: 'CHOL',
+    instrumentId: 'inst-selectra-prom',
+    reagentLotId: 'invlot-b-chol-1',
+    controlLotId: sharedCtlL1Id,
+    activeCalibrationId: 'cal-b-chol',
+    firedRules: ['2-2s'],
+    levelZs: [{ level: 1, z: 2.55 }, { level: 2, z: 2.48 }],
+    calibrationDoneSinceLastAccepted: true,
+    latestCalibrationStatus: 'failed',
+    calibratorLotChangedAtLatestCal: true,
+    calibrationDaysSinceLast: 5,
+    calibrationIntervalDays: 30,
+  });
+
+  // Weekly reviews: 1 signed past week + 1 pending review
+  const signedSnap = { weekStart: dateOnly(addDaysIso(refIso, -14)), weekEnd: dateOnly(addDaysIso(refIso, -8)), totalRuns: 77, rejectedRuns: 0 };
+  const signedHash = createHash('sha256').update(canonicalJsonStringify(signedSnap)).digest('hex');
+  const pendingSnap = { weekStart: dateOnly(addDaysIso(refIso, -7)), weekEnd: dateOnly(addDaysIso(refIso, -1)), totalRuns: 77, rejectedRuns: 12 };
+  const weeklyReviews: Array<readonly SqlPrimitive[]> = [
+    [
+      'wrev-b-signed', labId, dateOnly(addDaysIso(refIso, -14)), dateOnly(addDaysIso(refIso, -8)), 'signed',
+      toMySqlDateTime(addDaysIso(refIso, -5)), JSON.stringify(['inst-selectra-prom', 'inst-autobio-a2000']),
+      canonicalJsonStringify(signedSnap), signedHash, 'staff-director-01', 'director', toMySqlDateTime(addDaysIso(refIso, -6)),
+      null, null, 'I have reviewed all QC, calibrations, incidents and open alerts for this week.', 1,
+      'Routine performance acceptable across Selectra ProM and AutoBio A2000.', '[]', null, 1, refSql, actor, refSql,
+    ],
+    [
+      'wrev-b-pending', labId, dateOnly(addDaysIso(refIso, -7)), dateOnly(addDaysIso(refIso, -1)), 'pending_review',
+      toMySqlDateTime(addDaysIso(refIso, 2)), JSON.stringify(['inst-selectra-prom', 'inst-autobio-a2000']),
+      canonicalJsonStringify(pendingSnap), null, null, null, null, null, null, null, 0,
+      'Pending Director review of reagent shift, L2 control vial expiry, and CHOL calibration.', '[]', null, 1, refSql, actor, refSql,
+    ],
+  ];
+
+  // Open escalation ticket linked to Story 1 (ALT Reagent shift)
+  const tickets: Array<readonly SqlPrimitive[]> = [
+    [
+      'tkt-b-alt-001', labId, 'TKT-0001', 'qc_failure', 'critical', 'open',
+      'ALT Level 1/2 systematic +1.5 SD shift after LOT-LFT-SHIFT-26',
+      'assay-b-alt', 'inst-selectra-prom', null, 'invlot-b-alt-2', null, null,
+      'staff-sci-01', 'staff-srsci-01', 1, toMySqlDateTime(addDaysIso(refIso, 1)), null, null, null,
+      '[]', 'Reagent', JSON.stringify(reagentShiftAlt.suspects), null, null, null, null, null, null,
+      null, 0, 0, null, 0, 1, refSql, actor, refSql,
+    ],
+  ];
+
+  // Genesis-chained Zero-PHI audit entries
+  const auditSeeds = [
+    { type: 'LAB_CREATED', ref: `lab:${labId}`, payload: { cohort: 'COHORT_B', labName: 'Demo Diagnostics Lab' } },
+    { type: 'CATALOG_SEEDED', ref: `inst:inst-selectra-prom`, payload: { panels: ['LFT', 'FLP'], analytes: 11 } },
+    { type: 'CATALOG_SEEDED', ref: `inst:inst-autobio-a2000`, payload: { panels: ['THYROID'], analytes: 3 } },
+    { type: 'STOCK_ALERT_OPENED', ref: 'sa-b-alp-low', payload: { assay: 'ALP', remainingPct: 8 } },
+    { type: 'WEEKLY_REVIEW_SIGNED', ref: 'wrev-b-signed', payload: { snapshotHash: signedHash } },
+    { type: 'TICKET_OPENED', ref: 'tkt-b-alt-001', payload: { topSuspect: reagentShiftAlt.suspects[0]?.category ?? 'Reagent' } },
+  ];
+  const auditEntries: AuditLedgerEntry[] = [];
+  let prevHash = GENESIS_HASH;
+  auditSeeds.forEach((s, idx) => {
+    const entry = createAuditLedgerEntry(
+      {
+        seqNo: idx + 1,
+        eventId: deterministicUuid('d0000000', idx + 1),
+        eventTs: normalizeSecondPrecisionIso(addDaysIso(refIso, idx - 6)),
+        actorAccountId: actor,
+        eventType: s.type,
+        entityRef: s.ref,
+        payload: s.payload,
+      },
+      prevHash,
+    );
+    auditEntries.push(entry);
+    prevHash = entry.entryHash;
+  });
+  const check = verifyAuditChain(auditEntries);
+  if (!check.intact) {
+    throw new Error(`Cohort B audit chain failed verification: ${check.reason}`);
+  }
+
+  return {
+    labId,
+    labRow,
+    platformAdmins,
+    memberships,
+    departments,
+    instruments,
+    instrumentSlots,
+    analytes,
+    testPanels,
+    panelAnalytes,
+    labAssays,
+    controlLots,
+    limitVersions,
+    reagentLots,
+    inventoryProducts,
+    productAssays,
+    inventoryLots,
+    stockLedger,
+    stockAlerts,
+    calibrations,
+    qcEvents,
+    qcRuns,
+    qcValues,
+    weeklyReviews,
+    tickets,
+    auditEntries,
+    storyInvestigations: {
+      reagentShiftAlt,
+      controlDeteriorationAlp,
+      badCalibrationChol,
+    },
+  };
+}
+
+async function persistCohortBDataset(ds: CohortBDataset): Promise<Partial<Record<LabVigilTableName, number>>> {
+  const chunkOpts = { chunkSize: 80 };
+  await batchInsert('labs', ['id', 'name', 'slug', 'facility_code', 'accreditation_no', 'accreditation_standard', 'country', 'timezone', 'lab_type', 'departments_json', 'settings_json', 'onboarding_state_json', 'status', 'plan', 'support_access_enabled', 'registered_at', 'version', 'created_at', 'created_by', 'updated_at'], [ds.labRow], chunkOpts);
+  await batchInsert('platform_admins', ['id', 'account_id', 'display_name', 'is_active', 'created_at', 'created_by'], ds.platformAdmins, chunkOpts);
+  await batchInsert('lab_memberships', ['id', 'lab_id', 'user_id', 'display_name', 'designation', 'department', 'role', 'status', 'assigned_benches_json', 'assigned_instrument_ids_json', 'capability_overrides_json', 'invited_by', 'version', 'created_at', 'created_by', 'updated_at'], ds.memberships, chunkOpts);
+  await batchInsert('lab_departments', ['id', 'lab_id', 'code', 'name', 'is_active', 'created_at', 'created_by'], ds.departments, chunkOpts);
+  await batchInsert('instruments', ['id', 'lab_id', 'name', 'equipment_code', 'manufacturer', 'model', 'serial_no', 'type', 'department', 'location', 'operating_days_json', 'status', 'version', 'created_at', 'created_by', 'updated_at'], ds.instruments, chunkOpts);
+  await batchInsert('instrument_slots', ['id', 'lab_id', 'instrument_id', 'label', 'due_time', 'grace_minutes', 'frequency', 'is_active', 'created_at', 'created_by'], ds.instrumentSlots, chunkOpts);
+  await batchInsert('analytes', ['id', 'lab_id', 'code', 'name', 'default_unit', 'department', 'is_calculated', 'created_at', 'created_by'], ds.analytes, chunkOpts);
+  await batchInsert('test_panels', ['id', 'lab_id', 'instrument_id', 'code', 'name', 'department', 'created_at', 'created_by'], ds.testPanels, chunkOpts);
+  await batchInsert('panel_analytes', ['id', 'lab_id', 'panel_id', 'analyte_id', 'sort_order'], ds.panelAnalytes, chunkOpts);
+  await batchInsert('lab_assays', ['id', 'code', 'name', 'department', 'analyzer_id', 'is_poct', 'delivery_point', 'goal_pack', 'tea_pct', 'bias_pct', 'cv_pct', 'cvi_pct', 'sigma_score', 'qgi_score', 'rule_mode', 'active_rules_json', 'policy_version', 'control_levels', 'ep26_exempt', 'lock_status', 'version', 'updated_at', 'lab_id', 'instrument_id', 'analyte_id', 'method', 'analytical_principle', 'unit', 'decimals', 'range_low', 'range_high', 'calibration_interval_days', 'onboard_stability_days', 'max_retries_override', 'default_reagent_product_id', 'default_calibrator_product_id', 'reporting_status', 'active'], ds.labAssays, chunkOpts);
+  await batchInsert('qc_control_lots', ['id', 'assay_id', 'material_name', 'manufacturer', 'level_no', 'lot_number', 'received_date', 'expiry_date', 'active_from', 'active_to', 'is_active', 'lab_id', 'opened_at', 'onboard_at', 'open_stability_days', 'open_expiry', 'status'], ds.controlLots, chunkOpts);
+  await batchInsert('qc_control_limit_versions', ['id', 'control_lot_id', 'assay_id', 'level_no', 'target_mean', 'target_sd', 'stats_source', 'baseline_n', 'effective_from', 'effective_to', 'approved_by', 'approved_at', 'lab_id', 'target_status', 'source_range_basis', 'n_points', 'proposed_by', 'reason'], ds.limitVersions, chunkOpts);
+  await batchInsert('reagent_lots', ['id', 'assay_id', 'lot_number', 'supplier', 'sequence_order', 'storage_unit_id', 'introduced_at', 'retired_at', 'expiry_date', 'status', 'pairwise_bias_pct', 'cumulative_drift_pct', 'lab_id', 'opened_at', 'onboard_at', 'open_stability_days', 'open_expiry'], ds.reagentLots, chunkOpts);
+  await batchInsert('inventory_products', ['id', 'lab_id', 'category', 'name', 'manufacturer', 'catalog_no', 'compatible_instrument_ids_json', 'storage_conditions', 'storage_unit_id', 'units_per_pack', 'unit_label', 'open_stability_days', 'low_stock_threshold_units', 'alert_pct_1', 'alert_pct_2', 'alert_days', 'default_supplier', 'default_reorder_packs', 'default_unit_cost', 'currency', 'status', 'created_at', 'created_by', 'updated_at'], ds.inventoryProducts, chunkOpts);
+  await batchInsert('product_assays', ['id', 'lab_id', 'product_id', 'assay_id', 'units_per_qc_level', 'units_per_calibration'], ds.productAssays, chunkOpts);
+  await batchInsert('inventory_lots', ['id', 'lab_id', 'product_id', 'lot_type', 'lot_number', 'supplier', 'received_at', 'received_by', 'packs_received', 'total_units', 'expiry_date', 'opened_at', 'onboard_at', 'open_stability_days', 'open_expiry', 'storage_location', 'storage_unit_id', 'assigned_instrument_id', 'status', 'released_by', 'released_at', 'attachments_json', 'version', 'created_at', 'created_by', 'updated_at'], ds.inventoryLots, chunkOpts);
+  await batchInsert('stock_ledger', ['id', 'lab_id', 'lot_id', 'at', 'kind', 'delta_units', 'ref_type', 'ref_id', 'actor_account_id', 'reason', 'note', 'created_at'], ds.stockLedger, chunkOpts);
+  await batchInsert('stock_alerts', ['id', 'lab_id', 'lot_id', 'alert_type', 'severity', 'threshold_key', 'message', 'acknowledged_by', 'acknowledged_at', 'escalation_count', 'created_at'], ds.stockAlerts, chunkOpts);
+  await batchInsert('calibrations', ['id', 'lab_id', 'assay_id', 'instrument_id', 'calibrator_lot_id', 'reagent_lot_id', 'performed_at', 'performed_by', 'reason', 'calibration_type', 'factor_or_slope', 'r_squared', 'values_json', 'acceptance_criteria', 'outcome', 'status', 'expires_at', 'reviewed_by', 'reviewed_at', 'remarks', 'attachments_json', 'created_at', 'created_by', 'updated_at'], ds.calibrations, chunkOpts);
+  await batchInsert('qc_events', ['id', 'lab_id', 'assay_id', 'instrument_id', 'slot_id', 'event_date', 'trigger_kind', 'due_at', 'status', 'attempts_count', 'cleared_at', 'cleared_by', 'created_at', 'created_by', 'updated_at'], ds.qcEvents, chunkOpts);
+  await batchInsert('qc_runs', ['id', 'assay_id', 'reagent_lot_id', 'control_lot_l1_id', 'control_lot_l2_id', 'limit_version_l1_id', 'limit_version_l2_id', 'policy_version', 'run_seq', 'run_timestamp', 'operator_account_id', 'l1_value', 'l1_z', 'l2_value', 'l2_z', 'l3_value', 'l3_z', 'verdict', 'warnings_json', 'rejections_json', 'error_class', 'corrective_action_code', 'corrective_note', 'linked_capa_key', 'lab_id', 'qc_event_id', 'session_id', 'attempt_no', 'parent_run_id', 'calibration_id', 'client_request_id', 'trigger_kind', 'post_escalation_run', 'comment'], ds.qcRuns, chunkOpts);
+  await batchInsert('qc_values', ['id', 'lab_id', 'run_id', 'assay_id', 'level_no', 'control_lot_id', 'target_id', 'measured_value', 'z_score', 'exclude_from_stats', 'exclude_reason', 'void_reason', 'voided_by', 'voided_at', 'created_at'], ds.qcValues, chunkOpts);
+  await batchInsert('weekly_reviews', ['id', 'lab_id', 'week_start', 'week_end', 'status', 'due_at', 'instrument_ids_json', 'snapshot_json', 'snapshot_hash', 'signed_by', 'signed_role', 'signed_at', 'second_signed_by', 'second_signed_at', 'meaning', 'pin_verified', 'comment', 'exceptions_json', 'returned_to', 'version', 'created_at', 'created_by', 'updated_at'], ds.weeklyReviews, chunkOpts);
+  await batchInsert('tickets', ['id', 'lab_id', 'number', 'type', 'severity', 'status', 'title', 'assay_id', 'instrument_id', 'qc_event_id', 'lot_id', 'linked_capa_key', 'jira_issue_key', 'raised_by', 'assigned_to', 'escalation_level', 'ack_due_at', 'acknowledged_at', 'resolved_at', 'closed_at', 'checklist_json', 'suspected_root_cause', 'suspects_json', 'root_cause', 'root_cause_note', 'corrective_action', 'preventive_action', 'preventive_owner', 'target_completion_date', 'repeat_qc_run_id', 'repeat_qc_verified', 'effectiveness_verified', 'patient_impact_json', 'self_closure_warning', 'version', 'created_at', 'created_by', 'updated_at'], ds.tickets, chunkOpts);
+  await insertAuditEntriesBatch(ds.auditEntries);
+
+  return {
+    labs: 1,
+    platform_admins: ds.platformAdmins.length,
+    lab_memberships: ds.memberships.length,
+    instruments: ds.instruments.length,
+    analytes: ds.analytes.length,
+    lab_assays: ds.labAssays.length,
+    inventory_lots: ds.inventoryLots.length,
+    stock_ledger: ds.stockLedger.length,
+    stock_alerts: ds.stockAlerts.length,
+    calibrations: ds.calibrations.length,
+    qc_events: ds.qcEvents.length,
+    qc_runs: ds.qcRuns.length,
+    qc_values: ds.qcValues.length,
+    weekly_reviews: ds.weeklyReviews.length,
+    tickets: ds.tickets.length,
+    audit_ledger: ds.auditEntries.length,
+  };
+}
+
+async function seedCohortAData(
+  options: SeedDemoOptions,
+  startedAt: number,
+  actorAccountId: string,
+): Promise<SeedDemoResult> {
+  // 2. Reuse pre-created interactive Jira CAPA if supplied, otherwise try asApp discovery
+  let jiraIssueKey = 'LAB-1';
+  let jiraIssueId = '10001';
+  let jiraIssueCreated = false;
+
+  if (options.preCreatedJiraIssue?.issueKey && options.preCreatedJiraIssue?.issueId) {
+    jiraIssueKey = options.preCreatedJiraIssue.issueKey;
+    jiraIssueId = options.preCreatedJiraIssue.issueId;
+    jiraIssueCreated = true;
+  } else if (options.createJiraIssue !== false) {
+    const created = await createSeedDemoCapaIssue({
+      projectKey: options.projectKey,
+      authMode: 'asApp',
+    });
+    if (created) {
+      jiraIssueKey = created.issueKey;
+      jiraIssueId = created.issueId;
+      jiraIssueCreated = true;
+    } else {
+      console.warn(
+        '[LabVigil][Seeder] Continuing with synthetic key LAB-1 because Jira CAPA creation was unavailable.',
+      );
+    }
+  }
+
+  // 3. Build deterministic synthetic dataset via pure src/engine modules
+  const dataset = buildSyntheticDemoDataset({
+    jiraIssueKey,
+    jiraIssueId,
+    actorAccountId,
+  });
+
+  // 4. Execute 12 single-statement multi-row batch INSERTs (fast, TiDB-compliant)
+  await insertAssaysBatch(dataset.assays);
+  await insertControlLotsBatch(dataset.controlLots);
+  await insertControlLimitVersionsBatch(dataset.limitVersions);
+  await insertReagentLotsBatch(dataset.reagentLots);
+  await insertLtlvStudiesBatch(dataset.ltlvStudies);
+  await insertQcRunsBatch(dataset.qcRuns);
+  await insertPtEventsBatch(dataset.ptEvents);
+  await insertEnvSensorLogsBatch(dataset.envLogs);
+  await insertStaffCompetenciesBatch(dataset.staffCompetencies);
+  await insertCapaRecordsBatch(dataset.capaRecords);
+  await insertLookbackSpecimensBatch(dataset.lookbackSpecimens);
+  await insertAuditEntriesBatch(dataset.auditEntries);
+
+  const chainCheck = verifyAuditChain(dataset.auditEntries);
+  const counts: Partial<Record<LabVigilTableName, number>> = {
+    lab_assays: dataset.assays.length,
+    qc_control_lots: dataset.controlLots.length,
+    qc_control_limit_versions: dataset.limitVersions.length,
+    qc_runs: dataset.qcRuns.length,
+    reagent_lots: dataset.reagentLots.length,
+    reagent_ltlv_studies: dataset.ltlvStudies.length,
+    pt_events: dataset.ptEvents.length,
+    env_sensors_logs: dataset.envLogs.length,
+    staff_competencies: dataset.staffCompetencies.length,
+    capa_records: dataset.capaRecords.length,
+    capa_lookback_specimens: dataset.lookbackSpecimens.length,
+    audit_ledger: dataset.auditEntries.length,
+  };
+
+  const statusRecord: SeedStatusRecord = {
+    seeded: true,
+    cohort: 'COHORT_A',
+    datasetVersion: SEED_DATASET_VERSION,
+    seededAt: new Date().toISOString(),
+    durationMs: Date.now() - startedAt,
+    jiraIssueKey,
+    jiraIssueId,
+    jiraIssueCreated,
+    auditChainStatus: chainCheck.status,
+    counts,
+  };
+
+  await kvs.set(SEED_STATUS_KEY, statusRecord);
+
+  return {
+    ...statusRecord,
+    status: 'SEEDED',
+  };
+}
+
+/**
+ * Cleanly wipes all Forge SQL tables and clears KVS seed markers so the demo
  * environment can be re-seeded cleanly in under 10 seconds.
  */
 export async function resetDemoData(): Promise<ResetDemoResult> {
