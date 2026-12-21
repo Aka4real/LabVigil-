@@ -1010,34 +1010,88 @@ export async function confirmBulkCsvImport(params: {
       { mode: 'INSERT_IGNORE' },
     );
   } else if (params.entity === 'lots') {
-    const lotRows = preview.validRows.map((r) => [
-      randomUUID(),
-      params.labId,
-      String(r.product_catalog_no ?? '').toUpperCase(),
-      'reagent',
-      String(r.lot_number ?? ''),
-      String(r.supplier ?? ''),
-      nowSql,
-      params.actor.accountId,
-      Number(r.packs_received ?? 1),
-      Number(r.packs_received ?? 1),
-      String(r.expiry_date ?? '2027-12-31'),
-      null,
-      null,
-      28,
-      null,
-      null,
-      null,
-      null,
-      'quarantine',
-      null,
-      null,
-      JSON.stringify([]),
-      1,
-      nowSql,
-      params.actor.accountId,
-      nowSql,
-    ]);
+    const products = await repo.selectByLab<{
+      id: string;
+      catalog_no: string | null;
+      category: string | null;
+      units_per_pack: number | string | null;
+      open_stability_days: number | string | null;
+    }>('inventory_products');
+    const productMap = new Map<
+      string,
+      {
+        id: string;
+        category: string | null;
+        units_per_pack: number | string | null;
+        open_stability_days: number | string | null;
+      }
+    >();
+    for (const p of products) {
+      if (p.catalog_no) {
+        productMap.set(String(p.catalog_no).trim().toUpperCase(), p);
+      }
+      productMap.set(String(p.id).trim().toUpperCase(), p);
+    }
+
+    const lotRows: Array<Array<string | number | boolean | null>> = [];
+    const ledgerRows: Array<Array<string | number | boolean | null>> = [];
+    for (const r of preview.validRows) {
+      const lotId = randomUUID();
+      const catKey = String(r.product_catalog_no ?? '').trim().toUpperCase();
+      const product = productMap.get(catKey);
+      const packs = Number(r.packs_received ?? 1);
+      const unitsPerPack =
+        product && Number(product.units_per_pack) > 0 ? Number(product.units_per_pack) : 1;
+      const totalUnits = Math.round(packs * unitsPerPack * 100) / 100;
+      const openStabilityDays =
+        product?.open_stability_days !== null && product?.open_stability_days !== undefined
+          ? Number(product.open_stability_days)
+          : 28;
+
+      lotRows.push([
+        lotId,
+        params.labId,
+        product?.id ?? catKey,
+        product?.category ?? 'reagent',
+        String(r.lot_number ?? ''),
+        String(r.supplier ?? ''),
+        nowSql,
+        params.actor.accountId,
+        packs,
+        totalUnits,
+        String(r.expiry_date ?? '2027-12-31'),
+        null,
+        null,
+        openStabilityDays,
+        null,
+        null,
+        null,
+        null,
+        'quarantine',
+        null,
+        null,
+        JSON.stringify([]),
+        1,
+        nowSql,
+        params.actor.accountId,
+        nowSql,
+      ]);
+
+      ledgerRows.push([
+        randomUUID(),
+        params.labId,
+        lotId,
+        nowSql,
+        'receive',
+        totalUnits,
+        'csv_lot_receive',
+        lotId,
+        params.actor.accountId,
+        'Bulk CSV lot import',
+        null,
+        nowSql,
+      ]);
+    }
     await batchInsert(
       'inventory_lots',
       [
@@ -1049,6 +1103,15 @@ export async function confirmBulkCsvImport(params: {
         'created_at', 'created_by', 'updated_at',
       ],
       lotRows,
+      { mode: 'INSERT_IGNORE' },
+    );
+    await batchInsert(
+      'stock_ledger',
+      [
+        'id', 'lab_id', 'lot_id', 'at', 'kind', 'delta_units',
+        'ref_type', 'ref_id', 'actor_account_id', 'reason', 'note', 'created_at',
+      ],
+      ledgerRows,
       { mode: 'INSERT_IGNORE' },
     );
   } else if (params.entity === 'qc_targets') {

@@ -40,4 +40,3 @@
 
 - `forge` CLI is not installed in this remote VM; `npm run lint` (`forge lint`) requires local/remote Forge CLI installation and authentication. Static manifest validation runs via `tests/manifest.test.ts` instead.
 - No live Atlassian Jira/Confluence site or headless Lighthouse browser is connected in this sandbox; all Jira/Confluence/Teamwork Graph integrations are verified via unit/integration tests with standalone graceful fallbacks, and responsive/contrast rules are statically verified in CSS/TSX.
-- Optional minor follow-up: `confirmBulkCsvImport` for `lots` sets `total_units = packs_received` without multiplying by product `units_per_pack`.
