@@ -80,6 +80,9 @@ export const ALLOWED_TABLES = [
   'notifications',
   'notification_prefs',
   'scheduled_job_runs',
+  'user_accounts',
+  'auth_sessions',
+  'lab_invites',
 ] as const;
 
 export type LabVigilTableName = (typeof ALLOWED_TABLES)[number];
@@ -941,10 +944,15 @@ const LAB_ASSAYS_COLUMNS = [
   'updated_at',
 ] as const;
 
-export async function listAssays(): Promise<LabAssayRecord[]> {
-  const rows = await queryRows<RawRow>(
-    'SELECT * FROM `lab_assays` ORDER BY is_poct ASC, department ASC, code ASC',
-  );
+export async function listAssays(labId?: string): Promise<LabAssayRecord[]> {
+  const rows = labId
+    ? await queryRows<RawRow>(
+        'SELECT * FROM `lab_assays` WHERE `lab_id` = ? ORDER BY is_poct ASC, department ASC, code ASC',
+        [labId],
+      )
+    : await queryRows<RawRow>(
+        'SELECT * FROM `lab_assays` ORDER BY is_poct ASC, department ASC, code ASC',
+      );
   return rows.map(mapAssayRow);
 }
 
@@ -1301,10 +1309,15 @@ export async function listReagentLotsByAssay(assayId: string): Promise<ReagentLo
   return rows.map(mapReagentLotRow);
 }
 
-export async function listAllReagentLots(): Promise<ReagentLotRecord[]> {
-  const rows = await queryRows<RawRow>(
-    'SELECT * FROM `reagent_lots` ORDER BY assay_id ASC, sequence_order ASC',
-  );
+export async function listAllReagentLots(labId?: string): Promise<ReagentLotRecord[]> {
+  const rows = labId
+    ? await queryRows<RawRow>(
+        'SELECT * FROM `reagent_lots` WHERE `lab_id` = ? ORDER BY assay_id ASC, sequence_order ASC',
+        [labId],
+      )
+    : await queryRows<RawRow>(
+        'SELECT * FROM `reagent_lots` ORDER BY assay_id ASC, sequence_order ASC',
+      );
   return rows.map(mapReagentLotRow);
 }
 
@@ -1420,10 +1433,15 @@ const PT_EVENTS_COLUMNS = [
   'retention_until',
 ] as const;
 
-export async function listPtEvents(): Promise<PtEventRecord[]> {
-  const rows = await queryRows<RawRow>(
-    'SELECT * FROM `pt_events` ORDER BY event_date DESC, event_code ASC',
-  );
+export async function listPtEvents(labId?: string): Promise<PtEventRecord[]> {
+  const rows = labId
+    ? await queryRows<RawRow>(
+        'SELECT * FROM `pt_events` WHERE `lab_id` = ? ORDER BY event_date DESC, event_code ASC',
+        [labId],
+      )
+    : await queryRows<RawRow>(
+        'SELECT * FROM `pt_events` ORDER BY event_date DESC, event_code ASC',
+      );
   return rows.map(mapPtEventRow);
 }
 
@@ -1472,10 +1490,15 @@ const ENV_SENSORS_LOGS_COLUMNS = [
   'linked_capa_key',
 ] as const;
 
-export async function listEnvSensorLogs(): Promise<EnvSensorLogRecord[]> {
-  const rows = await queryRows<RawRow>(
-    'SELECT * FROM `env_sensors_logs` ORDER BY logged_at DESC',
-  );
+export async function listEnvSensorLogs(labId?: string): Promise<EnvSensorLogRecord[]> {
+  const rows = labId
+    ? await queryRows<RawRow>(
+        'SELECT * FROM `env_sensors_logs` WHERE `lab_id` = ? ORDER BY logged_at DESC',
+        [labId],
+      )
+    : await queryRows<RawRow>(
+        'SELECT * FROM `env_sensors_logs` ORDER BY logged_at DESC',
+      );
   return rows.map(mapEnvSensorLogRow);
 }
 
@@ -1524,10 +1547,15 @@ const STAFF_COMPETENCIES_COLUMNS = [
   'auth_status',
 ] as const;
 
-export async function listStaffCompetencies(): Promise<StaffCompetencyRecord[]> {
-  const rows = await queryRows<RawRow>(
-    'SELECT * FROM `staff_competencies` ORDER BY due_date ASC, staff_code ASC',
-  );
+export async function listStaffCompetencies(labId?: string): Promise<StaffCompetencyRecord[]> {
+  const rows = labId
+    ? await queryRows<RawRow>(
+        'SELECT * FROM `staff_competencies` WHERE `lab_id` = ? ORDER BY due_date ASC, staff_code ASC',
+        [labId],
+      )
+    : await queryRows<RawRow>(
+        'SELECT * FROM `staff_competencies` ORDER BY due_date ASC, staff_code ASC',
+      );
   return rows.map(mapStaffCompetencyRow);
 }
 
@@ -1631,8 +1659,13 @@ const CAPA_RECORDS_COLUMNS = [
   'created_at',
 ] as const;
 
-export async function listCapaRecords(): Promise<CapaRecord[]> {
-  const rows = await queryRows<RawRow>('SELECT * FROM `capa_records` ORDER BY created_at DESC');
+export async function listCapaRecords(labId?: string): Promise<CapaRecord[]> {
+  const rows = labId
+    ? await queryRows<RawRow>(
+        'SELECT * FROM `capa_records` WHERE `lab_id` = ? ORDER BY created_at DESC',
+        [labId],
+      )
+    : await queryRows<RawRow>('SELECT * FROM `capa_records` ORDER BY created_at DESC');
   return rows.map(mapCapaRow);
 }
 

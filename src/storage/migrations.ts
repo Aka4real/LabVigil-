@@ -1,8 +1,8 @@
 import { kvs } from '@forge/kvs';
 import { migrationRunner } from '@forge/sql';
 
-export const SCHEMA_VERSION_KEY = 'schema:v024';
-export const SCHEMA_VERSION = 'v024';
+export const SCHEMA_VERSION_KEY = 'schema:v025';
+export const SCHEMA_VERSION = 'v025';
 
 export interface SchemaMigrationDefinition {
   readonly name: string;
@@ -936,6 +936,55 @@ export const CREATE_SCHEDULED_JOB_RUNS_TABLE = `CREATE TABLE IF NOT EXISTS sched
   INDEX idx_job_lab_started (lab_id, started_at)
 )`;
 
+export const ALTER_LABS_V025 = `ALTER TABLE labs
+  ADD COLUMN IF NOT EXISTS lab_code VARCHAR(24) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS is_demo TINYINT(1) NOT NULL DEFAULT 0`;
+
+export const CREATE_USER_ACCOUNTS_TABLE = `CREATE TABLE IF NOT EXISTS user_accounts (
+  id VARCHAR(36) PRIMARY KEY,
+  email VARCHAR(160) NOT NULL UNIQUE,
+  display_name VARCHAR(120) NOT NULL,
+  password_hash VARCHAR(128) NOT NULL,
+  password_salt VARCHAR(64) NOT NULL,
+  password_failed_attempts INT NOT NULL DEFAULT 0,
+  password_locked_until DATETIME DEFAULT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'pending_approval',
+  is_demo TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  INDEX idx_user_accounts_status (status)
+)`;
+
+export const CREATE_AUTH_SESSIONS_TABLE = `CREATE TABLE IF NOT EXISTS auth_sessions (
+  id VARCHAR(36) PRIMARY KEY,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  user_id VARCHAR(36) NOT NULL,
+  lab_id VARCHAR(36) NOT NULL,
+  forge_account_id VARCHAR(128) DEFAULT NULL,
+  expires_at DATETIME NOT NULL,
+  revoked_at DATETIME DEFAULT NULL,
+  last_seen_at DATETIME DEFAULT NULL,
+  created_at DATETIME NOT NULL,
+  INDEX idx_auth_sessions_user (user_id, revoked_at)
+)`;
+
+export const CREATE_LAB_INVITES_TABLE = `CREATE TABLE IF NOT EXISTS lab_invites (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  email VARCHAR(160) NOT NULL,
+  display_name VARCHAR(120) NOT NULL,
+  intended_role VARCHAR(32) NOT NULL,
+  department VARCHAR(64) DEFAULT 'Chemical Pathology',
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  status VARCHAR(24) NOT NULL DEFAULT 'pending',
+  invited_by VARCHAR(128) NOT NULL,
+  target_user_id VARCHAR(36) DEFAULT NULL,
+  expires_at DATETIME NOT NULL,
+  accepted_at DATETIME DEFAULT NULL,
+  created_at DATETIME NOT NULL,
+  INDEX idx_lab_invites_lab_status (lab_id, status)
+)`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -1014,6 +1063,11 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v024a_notifications', table: 'notifications', ddl: CREATE_NOTIFICATIONS_TABLE },
   { name: 'v024b_notification_prefs', table: 'notification_prefs', ddl: CREATE_NOTIFICATION_PREFS_TABLE },
   { name: 'v024c_scheduled_job_runs', table: 'scheduled_job_runs', ddl: CREATE_SCHEDULED_JOB_RUNS_TABLE },
+  // v025: Lab Account Auth, Approval Workflow, Invite Links & Hidden Demo Isolation
+  { name: 'v025a_alter_labs_auth', table: 'labs', ddl: ALTER_LABS_V025 },
+  { name: 'v025b_user_accounts', table: 'user_accounts', ddl: CREATE_USER_ACCOUNTS_TABLE },
+  { name: 'v025c_auth_sessions', table: 'auth_sessions', ddl: CREATE_AUTH_SESSIONS_TABLE },
+  { name: 'v025d_lab_invites', table: 'lab_invites', ddl: CREATE_LAB_INVITES_TABLE },
 ] as const;
 
 export interface SchemaReadyMarker {

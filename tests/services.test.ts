@@ -188,6 +188,43 @@ vi.mock('@forge/resolver', () => {
   return { default: MockResolver };
 });
 
+vi.mock('../src/services/authService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/authService')>();
+  return {
+    ...actual,
+    verifySession: vi.fn(async (token: string | null | undefined) => {
+      if (token !== 'test-session-token') {
+        throw new actual.UnauthenticatedError();
+      }
+      return {
+        session: {
+          sessionId: 'sess-test-1',
+          userId: 'sup-patel',
+          email: 'patel@test.lab',
+          displayName: 'A. Patel',
+          labId: 'default-lab',
+          labName: 'Test Lab',
+          labCode: 'LV-TEST01',
+          labStatus: 'live',
+          role: 'director' as const,
+          roleLabel: 'Laboratory Director',
+          capabilities: [],
+          isLabAdmin: true,
+          isPlatformAdmin: false,
+          expiresAt: '2030-01-01T00:00:00.000Z',
+        },
+        actor: {
+          accountId: 'sup-patel',
+          labId: 'default-lab',
+          role: 'director' as const,
+          status: 'active' as const,
+          displayName: 'A. Patel',
+        },
+      };
+    }),
+  };
+});
+
 vi.mock('@forge/api', () => {
   const resp = (status: number, body: unknown) => ({
     ok: status >= 200 && status < 300,
@@ -559,6 +596,7 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
       const defs = uiResolver as unknown as Record<string, (req?: unknown) => Promise<Record<string, unknown>>>;
       const res = await defs.logCorrectiveAction!({
         payload: {
+          sessionToken: 'test-session-token',
           assayCode: 'HBA1C',
           actionCode: 'RECALIBRATED',
           note: 'Rechecked specimen from Patient: John Smith DOB 04/12/1980',
@@ -720,7 +758,7 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
       // RuleMode switch via resolver & workflow
       const defs = uiResolver as unknown as Record<string, (req?: unknown) => Promise<Record<string, unknown>>>;
       const modeRes = await defs.switchRuleMode!({
-        payload: { assayCode: 'GLU', ruleMode: 'WESTGARD_SIGMA' },
+        payload: { sessionToken: 'test-session-token', assayCode: 'GLU', ruleMode: 'WESTGARD_SIGMA' },
         context: { accountId: 'sup-patel' },
       });
       expect(modeRes.ok).toBe(true);
@@ -801,6 +839,7 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
       const defs = uiResolver as unknown as Record<string, (req?: unknown) => Promise<Record<string, unknown>>>;
       const remRes = await defs.recordStaffCompetency!({
         payload: {
+          sessionToken: 'test-session-token',
           staffCode: 'STF-MLS-02',
           staffDisplayName: 'A. Patel, MLS(ASCP)',
           roleType: 'MLS',

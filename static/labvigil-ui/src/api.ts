@@ -1,4 +1,5 @@
 import { invoke, NavigationTarget, router, rovo, view } from '@forge/bridge';
+import { withSessionToken } from './session';
 import type {
   AuditChainVerificationResult,
   CapaEvidencePack,
@@ -70,7 +71,7 @@ async function callResolver<T extends object>(
   functionKey: string,
   payload?: Record<string, unknown>,
 ): Promise<T> {
-  const raw = await invoke<T>(functionKey, payload);
+  const raw = await invoke<T>(functionKey, withSessionToken(payload));
   const unwrapped = unwrapInvokeResponse<T>(raw);
   return assertSuccessPayload(unwrapped);
 }
@@ -178,7 +179,7 @@ export async function submitQcRun(payload: {
   correctiveActionCode?: CorrectiveActionCode | null;
   correctiveNote?: string | null;
 }): Promise<SubmitQcRunResponse> {
-  const raw = await invoke<SubmitQcRunResponse>('submitQcRun', payload);
+  const raw = await invoke<SubmitQcRunResponse>('submitQcRun', withSessionToken(payload));
   const res = unwrapInvokeResponse<SubmitQcRunResponse>(raw) as SubmitQcRunResponse & {
     message?: string;
   };
@@ -242,7 +243,7 @@ export async function importCsvIqc(payload: {
   assayCode: string;
   csvText: string;
 }): Promise<ImportCsvIqcResponse> {
-  const raw = await invoke<ImportCsvIqcResponse>('importCsvIqc', payload);
+  const raw = await invoke<ImportCsvIqcResponse>('importCsvIqc', withSessionToken(payload));
   const res = unwrapInvokeResponse<ImportCsvIqcResponse>(raw);
   const resRec = res as unknown as Record<string, unknown>;
   if (resRec.ok === false && !('imported' in resRec) && typeof resRec.message === 'string') {

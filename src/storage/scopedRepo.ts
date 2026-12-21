@@ -21,7 +21,12 @@ import {
 
 export type { PresetRole };
 
-export const GLOBAL_TABLES: ReadonlySet<string> = new Set(['labs', 'platform_admins']);
+export const GLOBAL_TABLES: ReadonlySet<string> = new Set([
+  'labs',
+  'platform_admins',
+  'user_accounts',
+  'auth_sessions',
+]);
 
 export function getTenantScopedTables(): LabVigilTableName[] {
   return ALLOWED_TABLES.filter((t) => !GLOBAL_TABLES.has(t));

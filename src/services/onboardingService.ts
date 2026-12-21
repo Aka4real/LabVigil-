@@ -101,6 +101,7 @@ export interface LabRecord {
   id: string;
   name: string;
   slug: string;
+  labCode: string | null;
   facilityCode: string | null;
   accreditationNo: string | null;
   accreditationStandard: string;
@@ -115,6 +116,7 @@ export interface LabRecord {
   onboardingState: OnboardingStepState;
   status: LabLifecycleStatus;
   plan: string;
+  isDemo: boolean;
   supportAccessEnabled: boolean;
   supportAccessExpiresAt: string | null;
   registeredAt: string;
@@ -129,7 +131,7 @@ export interface LabMembershipRecord {
   designation: string | null;
   department: string | null;
   role: PresetRole;
-  status: 'invited' | 'active' | 'suspended';
+  status: 'pending_approval' | 'invited' | 'active' | 'suspended';
   staffNo: string | null;
   registrationNo: string | null;
   assignedBenches: string[];
@@ -167,6 +169,7 @@ function mapLabRow(r: Record<string, unknown>): LabRecord {
     id: String(r.id),
     name: String(r.name),
     slug: String(r.slug),
+    labCode: r.lab_code ? String(r.lab_code) : null,
     facilityCode: r.facility_code ? String(r.facility_code) : null,
     accreditationNo: r.accreditation_no ? String(r.accreditation_no) : null,
     accreditationStandard: String(r.accreditation_standard ?? 'ISO 15189:2022'),
@@ -187,6 +190,7 @@ function mapLabRow(r: Record<string, unknown>): LabRecord {
     }),
     status: String(r.status ?? 'onboarding') as LabLifecycleStatus,
     plan: String(r.plan ?? 'standard'),
+    isDemo: Boolean(Number(r.is_demo ?? 0)),
     supportAccessEnabled: Boolean(Number(r.support_access_enabled ?? 0)),
     supportAccessExpiresAt: fromNullableMySqlDateTime(r.support_access_expires_at),
     registeredAt: String(r.registered_at ?? ''),
@@ -203,7 +207,7 @@ function mapMembershipRow(r: Record<string, unknown>): LabMembershipRecord {
     designation: r.designation ? String(r.designation) : null,
     department: r.department ? String(r.department) : null,
     role: String(r.role) as PresetRole,
-    status: String(r.status ?? 'active') as 'invited' | 'active' | 'suspended',
+    status: String(r.status ?? 'active') as 'pending_approval' | 'invited' | 'active' | 'suspended',
     staffNo: r.staff_no ? String(r.staff_no) : null,
     registrationNo: r.registration_no ? String(r.registration_no) : null,
     assignedBenches: parseJson<string[]>(r.assigned_benches_json, []),
@@ -241,7 +245,7 @@ export async function resolveActorForLab(
       accountId: m.userId,
       labId: m.labId,
       role: m.role,
-      status: m.status,
+      status: m.status === 'pending_approval' ? 'invited' : m.status,
       displayName: m.displayName,
       assignedBenches: m.assignedBenches,
       assignedInstrumentIds: m.assignedInstrumentIds,

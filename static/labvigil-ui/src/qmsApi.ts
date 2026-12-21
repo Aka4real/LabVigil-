@@ -1,5 +1,6 @@
 import { invoke } from '@forge/bridge';
 import { ResolverInvokeError, unwrapInvokeResponse } from './api';
+import { withSessionToken } from './session';
 
 export type PresetRole =
   | 'platform_admin'
@@ -38,6 +39,7 @@ export interface LabRecordDto {
   id: string;
   name: string;
   slug: string;
+  labCode?: string | null;
   facilityCode: string | null;
   accreditationNo: string | null;
   accreditationStandard: string;
@@ -66,7 +68,7 @@ export interface LabMembershipDto {
   designation: string | null;
   department: string | null;
   role: PresetRole;
-  status: 'invited' | 'active' | 'suspended';
+  status: 'pending_approval' | 'invited' | 'active' | 'suspended';
   assignedBenches: string[];
   assignedInstrumentIds: string[];
   capabilityOverrides: Record<string, boolean>;
@@ -78,7 +80,7 @@ async function callQms<T extends object>(
   fn: string,
   payload?: Record<string, unknown>,
 ): Promise<T> {
-  const raw = await invoke<T>(fn, payload);
+  const raw = await invoke<T>(fn, withSessionToken(payload));
   const unwrapped = unwrapInvokeResponse<T>(raw);
   const rec = unwrapped as Record<string, unknown>;
   if (rec.ok === false && typeof rec.message === 'string') {

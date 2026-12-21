@@ -514,22 +514,16 @@ describe('Async Synthetic Demo Seeder & Clean Reset (src/services/seeder.ts)', (
     expect(await getCapaByJiraKey('LAB-1')).toBeTruthy();
   });
 
-  it('enqueues SEED_DEMO_DATA and RESET_DEMO_DATA from uiResolver handlers', async () => {
+  it('blocks practice cohort seeding and resets from uiResolver handlers', async () => {
     const defs = uiResolver as unknown as Record<string, (req?: unknown) => Promise<Record<string, unknown>>>;
-    const seedQueued = await defs.triggerSeedDemo!({
+    const seedRes = await defs.triggerSeedDemo!({
       payload: { projectKey: 'LAB', force: true },
       context: { accountId: 'acc-123' },
     });
-    expect(seedQueued).toEqual({ status: 'SEED_QUEUED', queuedJobId: 'job-1' });
-    expect(pushedEvents[0]?.body).toMatchObject({
-      type: 'SEED_DEMO_DATA',
-      projectKey: 'LAB',
-      force: true,
-      actorAccountId: 'acc-123',
-    });
+    expect(seedRes).toMatchObject({ ok: false, errorCode: 'FORBIDDEN' });
 
-    const resetQueued = await defs.triggerResetDemo!({ context: { accountId: 'acc-123' } });
-    expect(resetQueued).toEqual({ status: 'RESET_QUEUED', queuedJobId: 'job-2' });
-    expect(pushedEvents[1]?.body).toMatchObject({ type: 'RESET_DEMO_DATA' });
+    const resetRes = await defs.triggerResetDemo!({ context: { accountId: 'acc-123' } });
+    expect(resetRes).toMatchObject({ ok: false, errorCode: 'FORBIDDEN' });
+    expect(pushedEvents).toHaveLength(0);
   });
 });

@@ -1740,17 +1740,29 @@ export function computeLivePoctComparability(
   });
 }
 
-export async function loadWorkspaceSnapshot(): Promise<FullComplianceSnapshot> {
-  const [assays, reagentLots, ptEvents, envLogs, staffCompetencies, capas, auditLedger] =
+export async function loadWorkspaceSnapshot(labId?: string): Promise<FullComplianceSnapshot> {
+  const [assays, reagentLots, ptEvents, envLogs, staffCompetencies, capas, allAuditLedger] =
     await Promise.all([
-      listAssays(),
-      listAllReagentLots(),
-      listPtEvents(),
-      listEnvSensorLogs(),
-      listStaffCompetencies(),
-      listCapaRecords(),
+      listAssays(labId),
+      listAllReagentLots(labId),
+      listPtEvents(labId),
+      listEnvSensorLogs(labId),
+      listStaffCompetencies(labId),
+      listCapaRecords(labId),
       listAuditLedger(),
     ]);
+
+  const auditVerification = verifyAuditChain(allAuditLedger);
+  const auditLedger = labId
+    ? allAuditLedger.filter((entry) => {
+        try {
+          const p = JSON.parse(entry.payloadJson) as Record<string, unknown> | null;
+          return Boolean(p && p.labId === labId);
+        } catch {
+          return false;
+        }
+      })
+    : allAuditLedger;
 
   const goalPackComparisons: Record<string, SigmaEvaluationResult[]> = {};
   const ltlvStudiesByAssay: Record<string, ReagentLtlvStudyRecord[]> = {};
@@ -1876,6 +1888,6 @@ export async function loadWorkspaceSnapshot(): Promise<FullComplianceSnapshot> {
     lookbackByCapa,
     gateByCapaKey,
     auditLedger,
-    auditVerification: verifyAuditChain(auditLedger),
+    auditVerification,
   };
 }

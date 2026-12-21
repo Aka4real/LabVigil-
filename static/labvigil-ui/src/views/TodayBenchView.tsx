@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { GlossaryTooltip } from '../components/GlossaryTooltip';
 import { FastPanelEntryDrawer, PanelEntryRow } from '../components/FastPanelEntryDrawer';
+import { QcTelemetryHistoryCard } from '../components/QcTelemetryHistoryCard';
 import { EN_COPY } from '../i18n/en';
 import { qmsApi } from '../qmsApi';
 
@@ -248,6 +249,8 @@ export function TodayBenchView({ labId, onOpenCharts, onOpenTickets }: TodayBenc
           </table>
         </div>
       </div>
+
+      <QcTelemetryHistoryCard refreshToken={items.length} limit={40} />
 
       <FastPanelEntryDrawer
         open={drawerOpen}

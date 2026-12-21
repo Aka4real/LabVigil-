@@ -1,3 +1,4 @@
+import { authApi, type LabInviteDto, type PendingApprovalDto } from '../authApi';
 import { useCallback, useEffect, useState } from 'react';
 import {
   LabMembershipDto,
@@ -26,6 +27,11 @@ interface PeopleSettingsViewProps {
 export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
   const [lab, setLab] = useState<LabRecordDto | null>(null);
   const [members, setMembers] = useState<LabMembershipDto[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalDto[]>([]);
+  const [invites, setInvites] = useState<LabInviteDto[]>([]);
+  const [approvalRoles, setApprovalRoles] = useState<Record<string, PresetRole>>({});
+  const [linkForm, setLinkForm] = useState({ email: '', displayName: '', role: 'scientist' as PresetRole, department: 'Chemical Pathology' });
+  const [generatedLink, setGeneratedLink] = useState<{ label: string; token: string; expiresAt: string } | null>(null);
   const [settings, setSettings] = useState<LabSettingsDto | null>(null);
   const [invite, setInvite] = useState({ userId: '', displayName: '', role: 'scientist' as PresetRole, department: 'Chemical Pathology' });
   const [jiraQuery, setJiraQuery] = useState('');
@@ -39,19 +45,39 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [profileRes, peopleRes, jobsRes] = await Promise.all([
+      const [profileRes, peopleRes, jobsRes, pendingRes, invitesRes] = await Promise.all([
         qmsApi.getLabProfile(labId),
         qmsApi.listPersonnel(labId),
         qmsApi.listRecentJobRuns(labId).catch(() => ({ ok: true as const, jobs: [] })),
+        authApi.listPendingApprovals().catch(() => ({ ok: true as const, pending: [] })),
+        authApi.listInvites().catch(() => ({ ok: true as const, invites: [] })),
       ]);
       setLab(profileRes.lab);
       setSettings(profileRes.lab?.settings ?? null);
       setMembers(peopleRes.members);
       setJobRuns(jobsRes.jobs);
+      setPendingApprovals(pendingRes.pending);
+      setInvites(invitesRes.invites);
+      setApprovalRoles((prev) => {
+        const next = { ...prev };
+        for (const p of pendingRes.pending) {
+          if (!next[p.membershipId]) next[p.membershipId] = 'scientist';
+        }
+        return next;
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   }, [labId]);
+
+  const copyText = async (value: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice(`${label} copied to clipboard.`);
+    } catch {
+      setNotice(`${label}: ${value}`);
+    }
+  };
 
   const refreshJobs = async () => {
     setLoadingJobs(true);
@@ -70,6 +96,90 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
   const handleSearchJira = async () => {
     const res = await qmsApi.searchJiraUsers(jiraQuery);
     setJiraResults(res.users);
+  };
+
+  const handleCreateInviteLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await authApi.createInviteLink(linkForm);
+      setGeneratedLink({
+        label: `Invite link for ${linkForm.displayName} (${linkForm.role.replace(/_/g, ' ')})`,
+        token: res.inviteToken,
+        expiresAt: res.expiresAt,
+      });
+      setLinkForm({ email: '', displayName: '', role: 'scientist', department: 'Chemical Pathology' });
+      setNotice('Single-use 72-hour invite link generated. Copy and share it with the staff member.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleApprovePending = async (item: PendingApprovalDto, issueActivationLink: boolean) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const assignedRole = approvalRoles[item.membershipId] ?? 'scientist';
+      const res = await authApi.approveStaff({
+        membershipId: item.membershipId,
+        assignedRole,
+        department: item.department ?? undefined,
+        issueActivationLink,
+      });
+      if (res.activationToken && res.expiresAt) {
+        setGeneratedLink({
+          label: `Login / activation token for ${item.displayName} (${assignedRole.replace(/_/g, ' ')})`,
+          token: res.activationToken,
+          expiresAt: res.expiresAt,
+        });
+      }
+      setNotice(`Approved ${item.displayName} as ${assignedRole.replace(/_/g, ' ')}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRejectPending = async (membershipId: string, name: string) => {
+    setError(null);
+    setNotice(null);
+    try {
+      await authApi.rejectOrSuspendStaff(membershipId);
+      setNotice(`Access suspended for ${name}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleIssueLoginLink = async (userId: string, name: string) => {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await authApi.issueLoginLink(userId);
+      setGeneratedLink({
+        label: `Password-setup / login token for ${name}`,
+        token: res.inviteToken,
+        expiresAt: res.expiresAt,
+      });
+      setNotice(`Issued a single-use 72-hour login token for ${name}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    setError(null);
+    try {
+      await authApi.revokeInvite(inviteId);
+      setNotice('Invite link revoked.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleInvite = async (e: React.FormEvent) => {
@@ -144,8 +254,168 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
       {error && <div className="lv-banner lv-banner-danger" role="alert">{error}</div>}
       {notice && <div className="lv-banner lv-banner-ok" role="status">{notice}</div>}
 
+      {lab?.labCode && (
+        <div className="lv-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+          <div>
+            <h3 className="lv-card-title">Laboratory Join Code</h3>
+            <p className="lv-muted" style={{ fontSize: 13 }}>
+              Share this code with staff so they can request an account on the <strong>Join a Lab</strong> screen. Requests stay blocked until you approve them and assign a role.
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="lv-meta-tag lv-mono" style={{ fontSize: 16, padding: '6px 14px', fontWeight: 700 }}>{lab.labCode}</span>
+            <button type="button" className="lv-btn lv-touch-target" onClick={() => void copyText(lab.labCode!, 'Lab Join Code')}>
+              Copy Code
+            </button>
+          </div>
+        </div>
+      )}
+
+      {generatedLink && (
+        <div className="lv-card" style={{ borderColor: 'var(--lv-accent-border)', background: 'var(--lv-accent-soft)' }}>
+          <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 4 }}>{generatedLink.label}</div>
+          <p className="lv-muted" style={{ fontSize: 12.5, marginBottom: 8 }}>
+            Single-use token (valid until {new Date(generatedLink.expiresAt).toLocaleString()}). Share securely — the recipient pastes it under <strong>Invite Link</strong> on the Sign In screen. Shown once only.
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input type="text" readOnly className="lv-input lv-mono" style={{ flex: '1 1 280px' }} value={generatedLink.token} aria-label="Generated single-use invite token" />
+            <button type="button" className="lv-btn lv-btn-primary lv-touch-target" onClick={() => void copyText(generatedLink.token, 'Invite token')}>
+              Copy Token
+            </button>
+            <button type="button" className="lv-btn lv-touch-target" onClick={() => setGeneratedLink(null)}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pendingApprovals.length > 0 && (
+        <div className="lv-card" style={{ borderColor: 'var(--lv-warn-border)' }}>
+          <h3 className="lv-card-title">Pending Staff Approvals ({pendingApprovals.length})</h3>
+          <p className="lv-muted" style={{ fontSize: 13 }}>
+            Approve each staff request, assign their laboratory role, and optionally issue a fresh single-use login link.
+          </p>
+          <div style={{ overflowX: 'auto', marginTop: 10 }}>
+            <table className="lv-table">
+              <thead>
+                <tr>
+                  <th>Name / Email</th>
+                  <th>Department</th>
+                  <th>Assign Role</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pendingApprovals.map((p) => (
+                  <tr key={p.membershipId}>
+                    <td>
+                      <strong>{p.displayName}</strong>
+                      <div className="lv-muted lv-mono" style={{ fontSize: 11.5 }}>{p.email ?? p.userId}</div>
+                    </td>
+                    <td>{p.department ?? '—'}</td>
+                    <td>
+                      <select
+                        className="lv-select"
+                        aria-label={`Assign role for ${p.displayName}`}
+                        value={approvalRoles[p.membershipId] ?? 'scientist'}
+                        onChange={(e) => setApprovalRoles((prev) => ({ ...prev, [p.membershipId]: e.target.value as PresetRole }))}
+                      >
+                        {ROLE_OPTIONS.map((r) => (
+                          <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <button type="button" className="lv-btn lv-btn-sm lv-btn-primary" onClick={() => void handleApprovePending(p, false)}>
+                          Approve
+                        </button>
+                        <button type="button" className="lv-btn lv-btn-sm" onClick={() => void handleApprovePending(p, true)}>
+                          Approve + Link
+                        </button>
+                        <button type="button" className="lv-btn lv-btn-sm lv-btn-danger" onClick={() => void handleRejectPending(p.membershipId, p.displayName)}>
+                          Reject
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       <div className="lv-card">
-        <h2 className="lv-section-title">Personnel Directory & Roles</h2>
+        <h3 className="lv-card-title">Create Staff Invite / Login Link (72h Single-Use)</h3>
+        <p className="lv-muted" style={{ fontSize: 13 }}>
+          Generate a copyable one-time onboarding token and share it via email, Slack, or WhatsApp. Keeps LabVigil 100% zero-egress (Runs on Atlassian).
+        </p>
+        <form onSubmit={(e) => void handleCreateInviteLink(e)} className="lv-grid-2col" style={{ gap: 10, marginTop: 10 }}>
+          <label className="lv-field">
+            <span>Staff Full Name</span>
+            <input className="lv-input" required value={linkForm.displayName} onChange={(e) => setLinkForm({ ...linkForm, displayName: e.target.value })} />
+          </label>
+          <label className="lv-field">
+            <span>Work Email</span>
+            <input className="lv-input" type="email" required value={linkForm.email} onChange={(e) => setLinkForm({ ...linkForm, email: e.target.value })} />
+          </label>
+          <label className="lv-field">
+            <span>Assigned Role</span>
+            <select className="lv-select" value={linkForm.role} onChange={(e) => setLinkForm({ ...linkForm, role: e.target.value as PresetRole })}>
+              {ROLE_OPTIONS.map((r) => (
+                <option key={r} value={r}>{r.replace(/_/g, ' ')}</option>
+              ))}
+            </select>
+          </label>
+          <label className="lv-field">
+            <span>Department</span>
+            <input className="lv-input" value={linkForm.department} onChange={(e) => setLinkForm({ ...linkForm, department: e.target.value })} />
+          </label>
+          <div>
+            <button type="submit" className="lv-btn lv-btn-primary lv-touch-target">Generate Invite Link</button>
+          </div>
+        </form>
+
+        {invites.length > 0 && (
+          <div style={{ overflowX: 'auto', marginTop: 14 }}>
+            <table className="lv-table">
+              <thead>
+                <tr>
+                  <th>Invitee</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Expires</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {invites.slice(0, 10).map((inv) => (
+                  <tr key={inv.id}>
+                    <td>
+                      <strong>{inv.displayName}</strong>
+                      <div className="lv-muted lv-mono" style={{ fontSize: 11.5 }}>{inv.email}</div>
+                    </td>
+                    <td>{inv.intendedRole.replace(/_/g, ' ')}</td>
+                    <td><span className="lv-badge">{inv.status}</span></td>
+                    <td className="lv-mono" style={{ fontSize: 11.5 }}>{inv.expiresAt ? new Date(inv.expiresAt).toLocaleDateString() : '—'}</td>
+                    <td>
+                      {inv.status === 'pending' && (
+                        <button type="button" className="lv-btn lv-btn-sm lv-btn-danger" onClick={() => void handleRevokeInvite(inv.id)}>
+                          Revoke
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="lv-card">
+        <h2 className="lv-section-title">Personnel Directory & Roles ({members.length})</h2>
         <p className="lv-muted">
           Assign organizational positions and bench scopes. Every role change is checked server-side and recorded in the audit ledger.
         </p>
@@ -213,6 +483,7 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
                 <th>Department</th>
                 <th>Role</th>
                 <th>Status</th>
+                <th>Login Link</th>
               </tr>
             </thead>
             <tbody>
@@ -234,6 +505,15 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
                     </select>
                   </td>
                   <td><span className="lv-badge">{m.status}</span></td>
+                  <td>
+                    <button
+                      type="button"
+                      className="lv-btn lv-btn-sm"
+                      onClick={() => void handleIssueLoginLink(m.userId, m.displayName)}
+                    >
+                      Issue Link
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

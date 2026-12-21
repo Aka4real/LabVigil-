@@ -137,6 +137,71 @@ function getContextProjectKey(req?: {
  */
 const resolver = new Resolver();
 
+const importAuthService = () => import('./services/authService');
+const importDemoProvisioner = () => import('./services/demoLabProvisioner');
+
+function formatAuthError(error: unknown): { ok: false; errorCode: string; message: string } {
+  const errObj = error as { code?: string; message?: string } | null;
+  if (errObj?.code === 'UNAUTHENTICATED') {
+    return {
+      ok: false,
+      errorCode: 'UNAUTHENTICATED',
+      message: errObj.message ?? 'Please sign in to access your laboratory workspace.',
+    };
+  }
+  return formatResolverError(error);
+}
+
+const PUBLIC_UI_RESOLVERS = new Set([
+  'getHealth',
+  'getSeedStatus',
+  'listStarterPresets',
+  'downloadCsvTemplate',
+  'authGetSession',
+  'authSignIn',
+  'authSignOut',
+  'authRegisterLab',
+  'authRequestStaffJoin',
+  'authPreviewInvite',
+  'authAcceptInvite',
+]);
+
+const DISABLED_UI_RESOLVERS = new Set([
+  'triggerSeedDemo',
+  'triggerResetDemo',
+]);
+
+const rawDefine = resolver.define.bind(resolver);
+resolver.define = ((functionKey: string, cb: (req: any) => Promise<any>) => {
+  if (DISABLED_UI_RESOLVERS.has(functionKey)) {
+    return rawDefine(functionKey, async () => ({
+      ok: false,
+      errorCode: 'FORBIDDEN',
+      message: 'Practice cohort seeding and workspace resets are disabled in the application UI.',
+    }));
+  }
+  if (PUBLIC_UI_RESOLVERS.has(functionKey)) {
+    return rawDefine(functionKey, cb);
+  }
+  return rawDefine(functionKey, async (req) => {
+    const r = (req ?? {}) as { payload?: Record<string, unknown>; context?: Record<string, unknown> };
+    const token = typeof r.payload?.sessionToken === 'string' ? r.payload.sessionToken : null;
+    try {
+      await ensureSchemaReady();
+      const auth = await importAuthService();
+      const verified = await auth.verifySession(token);
+      // Strictly bind actor identity and tenant scope server-side — never trust client payload.
+      return await cb({
+        ...r,
+        context: { ...(r.context ?? {}), accountId: verified.session.userId },
+        payload: { ...(r.payload ?? {}), labId: verified.session.labId },
+      });
+    } catch (error) {
+      return formatAuthError(error);
+    }
+  });
+}) as typeof resolver.define;
+
 resolver.define('getHealth', async () => {
   const schemaReady = await ensureSchemaReady();
   const seedStatus = await getSeedStatus();
@@ -232,17 +297,16 @@ resolver.define('triggerResetDemo', async (req) => {
   };
 });
 
-resolver.define('getWorkspaceSnapshot', async () => {
+resolver.define('getWorkspaceSnapshot', async (req) => {
   try {
     await ensureSchemaReady();
-    const [seedStatus, snapshot] = await Promise.all([
-      getSeedStatus(),
-      loadWorkspaceSnapshot(),
-    ]);
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const labId = typeof p.labId === 'string' && p.labId.trim() ? p.labId.trim() : undefined;
+    const snapshot = await loadWorkspaceSnapshot(labId);
     return {
       ok: true,
-      seeded: Boolean(seedStatus?.seeded || snapshot.assays.length > 0),
-      seedStatus,
+      seeded: snapshot.assays.length > 0,
+      seedStatus: null,
       snapshot,
     };
   } catch (error) {
@@ -1912,84 +1976,328 @@ resolver.define('listRecentJobRuns', async (req) => {
   }
 });
 
+resolver.define('authGetSession', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const demo = await importDemoProvisioner();
+    await demo.ensureJudgeDemoLabProvisioned();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const token = typeof p.sessionToken === 'string' ? p.sessionToken : null;
+    if (!token) {
+      return { ok: true, authenticated: false, session: null };
+    }
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(token);
+    return { ok: true, authenticated: true, session: verified.session };
+  } catch {
+    return { ok: true, authenticated: false, session: null };
+  }
+});
+
+resolver.define('authSignIn', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const demo = await importDemoProvisioner();
+    await demo.ensureJudgeDemoLabProvisioned();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const res = await auth.signInWithPassword({
+      email: String(p.email ?? ''),
+      password: String(p.password ?? ''),
+      forgeAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authSignOut', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    await auth.signOutSession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    return { ok: true };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authRegisterLab', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const res = await auth.registerNewLabAccount({
+      labName: String(p.labName ?? ''),
+      country: String(p.country ?? 'NG'),
+      timezone: String(p.timezone ?? 'Africa/Lagos'),
+      accreditationNo: typeof p.accreditationNo === 'string' ? p.accreditationNo : null,
+      accreditationStandard:
+        typeof p.accreditationStandard === 'string' ? p.accreditationStandard : undefined,
+      labType: typeof p.labType === 'string' ? p.labType : undefined,
+      departments: Array.isArray(p.departments) ? (p.departments as string[]) : undefined,
+      adminName: String(p.adminName ?? ''),
+      adminEmail: String(p.adminEmail ?? ''),
+      adminPassword: String(p.adminPassword ?? ''),
+      forgeAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authRequestStaffJoin', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const res = await auth.requestStaffJoinByLabCode({
+      labCode: String(p.labCode ?? ''),
+      fullName: String(p.fullName ?? ''),
+      email: String(p.email ?? ''),
+      password: String(p.password ?? ''),
+      department: typeof p.department === 'string' ? p.department : undefined,
+      designation: typeof p.designation === 'string' ? p.designation : undefined,
+    });
+    return res;
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authPreviewInvite', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const invite = await auth.previewInviteToken(String(p.tokenOrUrl ?? ''));
+    return { ok: true, invite };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authAcceptInvite', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const res = await auth.acceptInviteLink({
+      tokenOrUrl: String(p.tokenOrUrl ?? ''),
+      displayName: typeof p.displayName === 'string' ? p.displayName : undefined,
+      password: String(p.password ?? ''),
+      forgeAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authListPendingApprovals', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    const pending = await auth.listPendingApprovals(verified);
+    return { ok: true, pending };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authApproveStaff', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    const res = await auth.approveStaffMembership({
+      verified,
+      membershipId: String(p.membershipId ?? ''),
+      assignedRole: String(p.assignedRole ?? '') as import('./engine/rbac').PresetRole,
+      department: typeof p.department === 'string' ? p.department : undefined,
+      assignedBenches: Array.isArray(p.assignedBenches) ? (p.assignedBenches as string[]) : undefined,
+      assignedInstrumentIds: Array.isArray(p.assignedInstrumentIds)
+        ? (p.assignedInstrumentIds as string[])
+        : undefined,
+      issueActivationLink: Boolean(p.issueActivationLink),
+    });
+    return res;
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authRejectOrSuspendStaff', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    return await auth.rejectOrSuspendStaffMembership({
+      verified,
+      membershipId: String(p.membershipId ?? ''),
+    });
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authCreateInviteLink', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    const res = await auth.createStaffInviteLink({
+      verified,
+      email: String(p.email ?? ''),
+      displayName: String(p.displayName ?? ''),
+      role: String(p.role ?? 'scientist') as import('./engine/rbac').PresetRole,
+      department: typeof p.department === 'string' ? p.department : undefined,
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authIssueLoginLink', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    const res = await auth.issuePasswordSetupLink({
+      verified,
+      targetUserId: String(p.targetUserId ?? ''),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authListInvites', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    const invites = await auth.listLabInvites(verified);
+    return { ok: true, invites };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('authRevokeInvite', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    return await auth.revokeLabInvite({
+      verified,
+      inviteId: String(p.inviteId ?? ''),
+    });
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
+resolver.define('listQcTelemetryHistory', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const labId = String(p.labId ?? '');
+    const limit = Math.max(1, Math.min(250, Number(p.limit ?? 80)));
+    const { queryRows } = await import('./storage/repo');
+    const auth = await importAuthService();
+
+    const [rows, assays, profiles] = await Promise.all([
+      queryRows<Record<string, unknown>>(
+        `SELECT r.id, r.assay_id, r.run_seq, r.run_timestamp, r.operator_account_id, r.l1_value, r.l1_z, r.l2_value, r.l2_z, r.verdict, r.warnings_json, r.rejections_json, r.attempt_no
+         FROM \`qc_runs\` r
+         WHERE r.\`lab_id\` = ?
+         ORDER BY r.\`run_timestamp\` DESC, r.\`run_seq\` DESC
+         LIMIT ${limit}`,
+        [labId],
+      ),
+      queryRows<{ id: string; code: string; name: string; analyzer_id: string }>(
+        'SELECT `id`, `code`, `name`, `analyzer_id` FROM `lab_assays` WHERE `lab_id` = ?',
+        [labId],
+      ),
+      auth.getOperatorProfileMap(labId),
+    ]);
+
+    const assayMap = new Map(assays.map((a) => [a.id, a]));
+    const parseArr = (v: unknown): Array<{ rule?: string; message?: string }> => {
+      if (typeof v !== 'string' || !v) return [];
+      try {
+        const parsed = JSON.parse(v);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const records = rows.map((r) => {
+      const assay = assayMap.get(String(r.assay_id));
+      const opId = String(r.operator_account_id ?? '');
+      const op = profiles[opId];
+      return {
+        runId: String(r.id),
+        assayId: String(r.assay_id),
+        assayCode: assay?.code ?? String(r.assay_id),
+        assayName: assay?.name ?? '',
+        analyzerId: assay?.analyzer_id ?? '',
+        runSeq: Number(r.run_seq ?? 0),
+        runTimestamp: String(r.run_timestamp ?? ''),
+        attemptNo: Number(r.attempt_no ?? 1),
+        operatorId: opId,
+        operatorName: op?.displayName ?? opId,
+        operatorRole: op?.role ?? 'unknown',
+        operatorRoleLabel: op?.roleLabel ?? 'Staff',
+        l1Value: r.l1_value !== null && r.l1_value !== undefined ? Number(r.l1_value) : null,
+        l1Z: r.l1_z !== null && r.l1_z !== undefined ? Number(r.l1_z) : null,
+        l2Value: r.l2_value !== null && r.l2_value !== undefined ? Number(r.l2_value) : null,
+        l2Z: r.l2_z !== null && r.l2_z !== undefined ? Number(r.l2_z) : null,
+        verdict: String(r.verdict ?? 'ACCEPT'),
+        warnings: parseArr(r.warnings_json),
+        rejections: parseArr(r.rejections_json),
+      };
+    });
+
+    return { ok: true, records, operatorProfiles: profiles };
+  } catch (error) {
+    return formatAuthError(error);
+  }
+});
+
 resolver.define('getCurrentLabContext', async (req) => {
   try {
     await ensureSchemaReady();
-    const accountId = getActorAccountId(req as { context?: { accountId?: string } });
-    const { CAPABILITIES, getEffectiveCapabilities } = await import('./engine/rbac');
-    const { queryRows } = await import('./storage/repo');
-
-    const adminRows = await queryRows<{ id: string }>(
-      'SELECT id FROM `platform_admins` WHERE `account_id` = ? AND `is_active` = 1 LIMIT 1',
-      [accountId],
-    ).catch(() => [] as Array<{ id: string }>);
-    const isPlatformAdmin = adminRows.length > 0;
-
-    const labRows = await queryRows<{ id: string; name: string; status: string; timezone: string }>(
-      'SELECT id, name, status, timezone FROM `labs` ORDER BY `created_at` DESC LIMIT 25',
-      [],
-    ).catch(() => [] as Array<{ id: string; name: string; status: string; timezone: string }>);
-
-    const membershipRows = await queryRows<{
-      lab_id: string;
-      role: string;
-      capability_overrides_json: string | null;
-    }>(
-      'SELECT lab_id, role, capability_overrides_json FROM `lab_memberships` WHERE `user_id` = ? AND `status` = ? LIMIT 25',
-      [accountId, 'active'],
-    ).catch(() => [] as Array<{ lab_id: string; role: string; capability_overrides_json: string | null }>);
-
-    if (labRows.length === 0) {
-      return {
-        ok: true,
-        activeLabId: 'default-lab',
-        labs: [],
-        role: 'director',
-        isPlatformAdmin: true,
-        capabilities: [...CAPABILITIES],
-      };
-    }
-
-    const activeMembership = membershipRows[0] ?? null;
-    const activeLabId = activeMembership?.lab_id ?? labRows[0]!.id;
-    const role = (activeMembership?.role ?? (isPlatformAdmin ? 'platform_admin' : 'director')) as import('./engine/rbac').PresetRole;
-    let capabilityOverrides: Partial<Record<import('./engine/rbac').Capability, boolean>> | undefined;
-    if (activeMembership?.capability_overrides_json) {
-      try {
-        capabilityOverrides = JSON.parse(activeMembership.capability_overrides_json) as Partial<
-          Record<import('./engine/rbac').Capability, boolean>
-        >;
-      } catch {
-        // ignore invalid override JSON
-      }
-    }
-
-    const capabilities = getEffectiveCapabilities({
-      accountId,
-      labId: activeLabId,
-      role,
-      status: 'active',
-      capabilityOverrides,
-    });
-
+    const p = (req?.payload ?? {}) as Record<string, unknown>;
+    const auth = await importAuthService();
+    const verified = await auth.verifySession(typeof p.sessionToken === 'string' ? p.sessionToken : null);
+    const { session } = verified;
     return {
       ok: true,
-      activeLabId,
-      labs: labRows,
-      role,
-      isPlatformAdmin,
-      capabilities,
+      activeLabId: session.labId,
+      labs: [{ id: session.labId, name: session.labName, status: session.labStatus, timezone: 'UTC' }],
+      role: session.role,
+      isPlatformAdmin: session.isPlatformAdmin,
+      capabilities: session.capabilities,
+      user: session,
     };
-  } catch {
-    const { CAPABILITIES } = await import('./engine/rbac');
-    return {
-      ok: true,
-      activeLabId: 'default-lab',
-      labs: [],
-      role: 'director',
-      isPlatformAdmin: true,
-      capabilities: [...CAPABILITIES],
-    };
+  } catch (error) {
+    return formatAuthError(error);
   }
 });
 
