@@ -1473,6 +1473,150 @@ resolver.define('runFailureInvestigation', async (req) => {
   }
 });
 
+// ============================================================================
+// M6: Unified Tickets, Escalation SLA, Checklist & Post-Escalation QC
+// ============================================================================
+
+async function importTickets() {
+  return import('./services/ticketService');
+}
+
+resolver.define('listTickets', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const tkt = await importTickets();
+    const p = (req?.payload ?? {}) as { labId: string; status?: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const tickets = await tkt.listTicketsForLab(p.labId, actor, p.status);
+    return { ok: true, tickets };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('getTicketDetail', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const tkt = await importTickets();
+    const p = (req?.payload ?? {}) as { labId: string; ticketId: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const detail = await tkt.getTicketDetail(p.labId, actor, p.ticketId);
+    return { ok: true, ...detail };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('createTicket', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const tkt = await importTickets();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof tkt.createTicket>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const ticket = await tkt.createTicket({ ...p, actor });
+    return { ok: true, ticket };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('acknowledgeTicket', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const tkt = await importTickets();
+    const p = (req?.payload ?? {}) as { labId: string; ticketId: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const ticket = await tkt.acknowledgeTicket({ ...p, actor });
+    return { ok: true, ticket };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('addTicketComment', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const tkt = await importTickets();
+    const p = (req?.payload ?? {}) as { labId: string; ticketId: string; body: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const comment = await tkt.addTicketComment({ ...p, actor });
+    return { ok: true, comment };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('updateTicketInvestigation', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const tkt = await importTickets();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof tkt.updateTicketInvestigation>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const ticket = await tkt.updateTicketInvestigation({ ...p, actor });
+    return { ok: true, ticket };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('submitPostEscalationQc', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const tkt = await importTickets();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof tkt.submitPostEscalationQcFromTicket>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await tkt.submitPostEscalationQcFromTicket({ ...p, actor });
+    return { ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('resolveAndCloseTicket', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const tkt = await importTickets();
+    const p = (req?.payload ?? {}) as { labId: string; ticketId: string; secondReviewerId?: string | null };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await tkt.resolveAndCloseTicket({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**

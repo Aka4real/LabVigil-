@@ -1,7 +1,7 @@
 ---
 name: clia-pt-audit
 description: Audit clinical laboratory accreditation readiness across CLIA 2025 Proficiency Testing (CMS-3355-F), ISO 15189:2022 Annex A POCT comparability, cold-chain excursions, 6-element personnel competency holds, and SHA-256 audit ledger integrity.
-allowed-tools: get-lab-readiness audit-clia-pt-competency verify-audit-ledger
+allowed-tools: get-lab-readiness audit-clia-pt-competency verify-audit-ledger get-inventory-burnrate get-weekly-review-status
 ---
 
 # CLIA 2025 & ISO 15189 Accreditation Audit Playbook

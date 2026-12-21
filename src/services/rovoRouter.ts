@@ -510,6 +510,154 @@ export async function handleRovoAction(
         };
       }
 
+      case 'get-calibration-status': {
+        const labId = strInput(payload, 'labId') ?? 'default-lab';
+        const assayId = strInput(payload, 'assayId');
+        const { queryRows } = await import('../storage/repo');
+        const rows = assayId
+          ? await queryRows<Record<string, unknown>>(
+              'SELECT `id`, `assay_id`, `calibration_type`, `outcome`, `status`, `expires_at`, `remarks` FROM `calibrations` WHERE `lab_id` = ? AND `assay_id` = ? ORDER BY `performed_at` DESC LIMIT 25',
+              [labId, assayId],
+            )
+          : await queryRows<Record<string, unknown>>(
+              'SELECT `id`, `assay_id`, `calibration_type`, `outcome`, `status`, `expires_at`, `remarks` FROM `calibrations` WHERE `lab_id` = ? ORDER BY `performed_at` DESC LIMIT 50',
+              [labId],
+            );
+        return {
+          ok: true,
+          action: moduleKey,
+          readOnly: true,
+          calibrations: rows.map((r) => ({
+            id: r.id,
+            assayId: r.assay_id,
+            calibrationType: r.calibration_type,
+            outcome: r.outcome,
+            status: r.status,
+            expiresAt: r.expires_at ?? null,
+            remarks: r.remarks ? wrapUntrustedForRovo(String(r.remarks), 'calibration.remarks') : null,
+          })),
+        };
+      }
+
+      case 'get-inventory-burnrate': {
+        const labId = strInput(payload, 'labId') ?? 'default-lab';
+        const { queryRows } = await import('../storage/repo');
+        const { computeBurnRate, evaluateStockAlerts } = await import('../engine/inventoryBurnRate');
+        const lots = await queryRows<Record<string, unknown>>(
+          'SELECT * FROM `inventory_lots` WHERE `lab_id` = ? ORDER BY `expiry_date` ASC LIMIT 50',
+          [labId],
+        );
+        const items = [];
+        for (const lot of lots) {
+          const balRows = await queryRows<{ bal: number }>(
+            'SELECT COALESCE(SUM(`delta_units`), 0) AS bal FROM `stock_ledger` WHERE `lab_id` = ? AND `lot_id` = ?',
+            [labId, String(lot.id)],
+          );
+          const remainingUnits = Number(balRows[0]?.bal ?? 0);
+          const burn = computeBurnRate({
+            remainingUnits,
+            unitsPerQcLevel: 1,
+            controlLevels: 2,
+            totalConsumedLast14Days: Math.max(0, Number(lot.total_units ?? 0) - remainingUnits),
+          });
+          const alerts = evaluateStockAlerts({
+            lotId: String(lot.id),
+            lotNumber: String(lot.lot_number),
+            totalUnits: Number(lot.total_units ?? 0),
+            remainingUnits,
+            expiryDate: String(lot.expiry_date ?? '2099-12-31').slice(0, 10),
+            estimatedDaysRemaining: burn.estimatedDaysRemaining,
+            status: String(lot.status ?? 'in_use') as 'in_use',
+          });
+          items.push({
+            lotId: lot.id,
+            lotNumber: lot.lot_number,
+            status: lot.status,
+            remainingUnits,
+            estimatedRunsRemaining: burn.qcRunsRemaining,
+            estimatedDaysRemaining: burn.estimatedDaysRemaining,
+            label: 'Estimate',
+            alerts: alerts.map((a) => ({
+              type: a.alertType,
+              severity: a.severity,
+              message: wrapUntrustedForRovo(a.message, 'stock.alert'),
+            })),
+          });
+        }
+        return { ok: true, action: moduleKey, readOnly: true, items };
+      }
+
+      case 'inspect-failure-suspects': {
+        const assayCode = strInput(payload, 'assayCode');
+        const { investigateFailure } = await import('../engine/investigator');
+        if (!assayCode) {
+          return { ok: false, action: moduleKey, error: 'assayCode is required.' };
+        }
+        const assay = await getAssayByCode(assayCode);
+        if (!assay) {
+          return { ok: false, action: moduleKey, error: `Assay '${assayCode}' not found.` };
+        }
+        const runs = await listQcRunsByAssay(assay.id, 10);
+        const latest = runs[runs.length - 1];
+        const inv = investigateFailure({
+          assayCode: assay.code,
+          reagentLotId: latest?.reagentLotId ?? null,
+          controlLotId: latest?.controlLotL1Id ?? null,
+          firedRules: latest ? latest.rejections.map((r) => r.rule) : [],
+          levelZs: latest
+            ? [
+                { level: 1, z: latest.l1Z },
+                { level: 2, z: latest.l2Z },
+              ]
+            : [],
+          qgiScore: assay.qgiScore ?? null,
+          reagentLotChangedWithin5Runs:
+            runs.length >= 2 && new Set(runs.slice(-5).map((r) => r.reagentLotId)).size > 1,
+          controlLotOrVialChangedWithin5Runs:
+            runs.length >= 2 && new Set(runs.slice(-5).map((r) => r.controlLotL1Id)).size > 1,
+        });
+        return {
+          ok: true,
+          action: moduleKey,
+          readOnly: true,
+          disclaimer: inv.disclaimer,
+          suspects: inv.suspects.map((s) => ({
+            ...s,
+            evidence: s.evidence.map((ev) => wrapUntrustedForRovo(ev, 'investigator.evidence')),
+          })),
+          errorPatternSummary: inv.errorPatternSummary,
+        };
+      }
+
+      case 'get-weekly-review-status': {
+        const labId = strInput(payload, 'labId') ?? 'default-lab';
+        const { queryRows } = await import('../storage/repo');
+        let reviews: Array<Record<string, unknown>> = [];
+        try {
+          reviews = await queryRows<Record<string, unknown>>(
+            'SELECT `id`, `week_start`, `status`, `due_at`, `signed_at`, `signed_by`, `comment` FROM `weekly_reviews` WHERE `lab_id` = ? ORDER BY `week_start` DESC LIMIT 12',
+            [labId],
+          );
+        } catch {
+          reviews = [];
+        }
+        return {
+          ok: true,
+          action: moduleKey,
+          readOnly: true,
+          pendingCount: reviews.filter((r) => r.status === 'pending_review' || r.status === 'under_review' || r.status === 'open').length,
+          signedCount: reviews.filter((r) => r.status === 'signed' || r.status === 'signed_with_exceptions').length,
+          reviews: reviews.map((r) => ({
+            id: r.id,
+            weekStart: r.week_start,
+            status: r.status,
+            dueAt: r.due_at ?? null,
+            signedAt: r.signed_at ?? null,
+            comment: r.comment ? wrapUntrustedForRovo(String(r.comment), 'weekly_review.comment') : null,
+          })),
+        };
+      }
+
       default:
         return {
           ok: false,

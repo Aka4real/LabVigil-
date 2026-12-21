@@ -579,6 +579,7 @@ export function CapaPanelView({
               value={rootCauseDraft}
               onChange={(e) => setRootCauseDraft(e.target.value)}
             />
+            <p className="lv-safety-hint">Do not type patient names.</p>
           </div>
 
           <div className="lv-field">
@@ -597,6 +598,7 @@ export function CapaPanelView({
               value={correctiveDraft}
               onChange={(e) => setCorrectiveDraft(e.target.value)}
             />
+            <p className="lv-safety-hint">Do not type patient names.</p>
           </div>
         </div>
 

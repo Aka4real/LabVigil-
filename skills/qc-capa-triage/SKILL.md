@@ -1,7 +1,7 @@
 ---
 name: qc-capa-triage
 description: Triage clinical laboratory internal quality control (IQC) Westgard deviations, inspect CLSI EP26-Ed2 reagent lot drift clues, check CAPA release-gate readiness, and guide human-confirmed corrective actions without inventing statistics or bypassing out-of-control locks.
-allowed-tools: evaluate-qc-status inspect-lot-drift inspect-capa-gate create-lab-capa log-corrective-action
+allowed-tools: evaluate-qc-status inspect-lot-drift inspect-capa-gate inspect-failure-suspects get-calibration-status create-lab-capa log-corrective-action
 ---
 
 # Clinical QC & CAPA Triage Playbook

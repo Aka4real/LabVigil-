@@ -276,4 +276,27 @@ export const qmsApi = {
         };
       };
     }>('runFailureInvestigation', { labId, assayId, runId }),
+  // M6
+  listTickets: (labId: string, status?: string) =>
+    callQms<{ ok: true; tickets: Array<Record<string, unknown>> }>('listTickets', { labId, status }),
+  getTicketDetail: (labId: string, ticketId: string) =>
+    callQms<{
+      ok: true;
+      ticket: Record<string, unknown>;
+      comments: Array<{ id: string; authorAccountId: string; body: string; createdAt: string }>;
+      events: Array<{ id: string; eventType: string; actorAccountId: string; detail: Record<string, unknown>; createdAt: string }>;
+      checklistCatalog: Array<{ code: string; category: string; items: string[] }>;
+    }>('getTicketDetail', { labId, ticketId }),
+  createTicket: (payload: Record<string, unknown>) =>
+    callQms<{ ok: true; ticket: Record<string, unknown> }>('createTicket', payload),
+  acknowledgeTicket: (labId: string, ticketId: string) =>
+    callQms<{ ok: true; ticket: Record<string, unknown> }>('acknowledgeTicket', { labId, ticketId }),
+  addTicketComment: (labId: string, ticketId: string, body: string) =>
+    callQms<{ ok: true; comment: Record<string, unknown> }>('addTicketComment', { labId, ticketId, body }),
+  updateTicketInvestigation: (payload: Record<string, unknown>) =>
+    callQms<{ ok: true; ticket: Record<string, unknown> }>('updateTicketInvestigation', payload),
+  submitPostEscalationQc: (payload: Record<string, unknown>) =>
+    callQms<{ ok: boolean; status: string; message: string }>('submitPostEscalationQc', payload),
+  resolveAndCloseTicket: (labId: string, ticketId: string, secondReviewerId?: string | null) =>
+    callQms<{ ok: true; investigationResolved: true; qcAcceptable: boolean; assayClearedForRoutineUse: boolean; selfClosureWarning: boolean }>('resolveAndCloseTicket', { labId, ticketId, secondReviewerId }),
 };

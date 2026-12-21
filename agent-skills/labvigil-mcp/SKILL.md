@@ -17,6 +17,10 @@ Use this skill when interacting with LabVigil's deployed Atlassian Forge MCP ser
 | `audit-clia-pt-competency` | Audits CLIA 2025 (CMS-3355-F) rolling 3-event PT performance, removed-analyte biannual alternative assessment schedules, ISO 15189:2022 Annex A POCT comparability (`POCT-ICU-04`), cold-chain excursions, and 6-element / QSO-25-10-CLIA competency holds. | `includePoct?: boolean` |
 | `inspect-capa-gate` | Evaluates a Jira CAPA ticket against all 4 deterministic release-gate criteria (Substantive RCA, Repeat QC Verification, Zero-PHI RCV Patient Lookback Disposition, and Supervisory Sign-Off). | `issueKey: string` (required, e.g. `LAB-12`) |
 | `verify-audit-ledger` | Recomputes canonical sorted-key SHA-256 hashes from the 64-zero genesis hash across the full `audit_ledger` chain and returns verification status plus recent chronological entries. | `limit?: integer` |
+| `get-calibration-status` | Returns valid, expiring, failed, and pending-countersign calibration records per lab/assay. | `labId?: string`, `assayId?: string` |
+| `get-inventory-burnrate` | Returns derived stock balances, estimated QC runs/days remaining (`Estimate`), and expiry/stability alerts. | `labId?: string` |
+| `inspect-failure-suspects` | Returns deterministic `investigator.ts` ranked suspects and plain-English evidence leads (never auto-verdict). | `assayCode: string` (required) |
+| `get-weekly-review-status` | Returns weekly review packet counts, statuses, due dates, and sign-off timestamps. | `labId?: string` |
 
 ## Governance & Zero-PHI Rules
 

@@ -735,6 +735,84 @@ export const CREATE_CALIBRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS calibration
   INDEX idx_cal_expires (lab_id, status, expires_at)
 )`;
 
+export const CREATE_TICKETS_TABLE = `CREATE TABLE IF NOT EXISTS tickets (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  number VARCHAR(32) NOT NULL,
+  type VARCHAR(32) NOT NULL,
+  severity VARCHAR(16) NOT NULL DEFAULT 'high',
+  status VARCHAR(24) NOT NULL DEFAULT 'open',
+  title VARCHAR(255) NOT NULL,
+  assay_id VARCHAR(36) DEFAULT NULL,
+  instrument_id VARCHAR(36) DEFAULT NULL,
+  qc_event_id VARCHAR(36) DEFAULT NULL,
+  lot_id VARCHAR(36) DEFAULT NULL,
+  linked_capa_key VARCHAR(32) DEFAULT NULL,
+  jira_issue_key VARCHAR(32) DEFAULT NULL,
+  raised_by VARCHAR(128) NOT NULL,
+  assigned_to VARCHAR(128) DEFAULT NULL,
+  escalation_level INT NOT NULL DEFAULT 0,
+  ack_due_at DATETIME DEFAULT NULL,
+  acknowledged_at DATETIME DEFAULT NULL,
+  resolved_at DATETIME DEFAULT NULL,
+  closed_at DATETIME DEFAULT NULL,
+  checklist_json TEXT,
+  suspected_root_cause VARCHAR(64) DEFAULT NULL,
+  suspects_json TEXT,
+  root_cause VARCHAR(64) DEFAULT NULL,
+  root_cause_note TEXT,
+  corrective_action TEXT,
+  preventive_action TEXT,
+  preventive_owner VARCHAR(128) DEFAULT NULL,
+  target_completion_date DATE DEFAULT NULL,
+  repeat_qc_run_id VARCHAR(36) DEFAULT NULL,
+  repeat_qc_verified TINYINT(1) NOT NULL DEFAULT 0,
+  effectiveness_verified TINYINT(1) NOT NULL DEFAULT 0,
+  patient_impact_json TEXT,
+  self_closure_warning TINYINT(1) NOT NULL DEFAULT 0,
+  version INT NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_ticket_lab_number (lab_id, number),
+  INDEX idx_ticket_lab_status (lab_id, status, severity),
+  INDEX idx_ticket_ack_due (lab_id, status, ack_due_at)
+)`;
+
+export const CREATE_TICKET_COMMENTS_TABLE = `CREATE TABLE IF NOT EXISTS ticket_comments (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  ticket_id VARCHAR(36) NOT NULL,
+  author_account_id VARCHAR(128) NOT NULL,
+  body TEXT NOT NULL,
+  created_at DATETIME NOT NULL,
+  INDEX idx_tcomment_ticket (lab_id, ticket_id, created_at)
+)`;
+
+export const CREATE_TICKET_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS ticket_events (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  ticket_id VARCHAR(36) NOT NULL,
+  event_type VARCHAR(48) NOT NULL,
+  actor_account_id VARCHAR(128) NOT NULL,
+  detail_json TEXT,
+  created_at DATETIME NOT NULL,
+  INDEX idx_tevent_ticket (lab_id, ticket_id, created_at)
+)`;
+
+export const CREATE_ATTACHMENTS_TABLE = `CREATE TABLE IF NOT EXISTS attachments (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  entity_type VARCHAR(32) NOT NULL,
+  entity_id VARCHAR(36) NOT NULL,
+  filename VARCHAR(255) NOT NULL,
+  mime_type VARCHAR(96) DEFAULT NULL,
+  external_ref VARCHAR(255) DEFAULT NULL,
+  uploaded_by VARCHAR(128) NOT NULL,
+  created_at DATETIME NOT NULL,
+  INDEX idx_attach_entity (lab_id, entity_type, entity_id)
+)`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -798,6 +876,11 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   // M5: Calibration Schedules & Records
   { name: 'v020a_calibration_schedules', table: 'calibration_schedules', ddl: CREATE_CALIBRATION_SCHEDULES_TABLE },
   { name: 'v020b_calibrations', table: 'calibrations', ddl: CREATE_CALIBRATIONS_TABLE },
+  // M6: Unified Tickets, Comments, Events & Attachments
+  { name: 'v022a_tickets', table: 'tickets', ddl: CREATE_TICKETS_TABLE },
+  { name: 'v022b_ticket_comments', table: 'ticket_comments', ddl: CREATE_TICKET_COMMENTS_TABLE },
+  { name: 'v022c_ticket_events', table: 'ticket_events', ddl: CREATE_TICKET_EVENTS_TABLE },
+  { name: 'v022d_attachments', table: 'attachments', ddl: CREATE_ATTACHMENTS_TABLE },
 ] as const;
 
 export interface SchemaReadyMarker {

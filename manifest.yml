@@ -98,6 +98,10 @@ modules:
         - audit-clia-pt-competency
         - inspect-capa-gate
         - verify-audit-ledger
+        - get-calibration-status
+        - get-inventory-burnrate
+        - inspect-failure-suspects
+        - get-weekly-review-status
         - create-lab-capa
         - log-corrective-action
 
@@ -110,6 +114,8 @@ modules:
           - evaluate-qc-status
           - inspect-lot-drift
           - inspect-capa-gate
+          - inspect-failure-suspects
+          - get-calibration-status
           - create-lab-capa
           - log-corrective-action
     - key: clia-pt-audit
@@ -120,6 +126,8 @@ modules:
           - get-lab-readiness
           - audit-clia-pt-competency
           - verify-audit-ledger
+          - get-inventory-burnrate
+          - get-weekly-review-status
 
   rovo:mcp:
     - key: labvigil-mcp
@@ -131,6 +139,10 @@ modules:
         - audit-clia-pt-competency
         - inspect-capa-gate
         - verify-audit-ledger
+        - get-calibration-status
+        - get-inventory-burnrate
+        - inspect-failure-suspects
+        - get-weekly-review-status
 
   action:
     - key: get-lab-readiness
@@ -208,6 +220,55 @@ modules:
           type: integer
           required: false
           description: Number of recent entries to return (default 10).
+    - key: get-calibration-status
+      name: Get calibration status and expiry alerts
+      function: rovo-action-router
+      actionVerb: GET
+      description: Returns valid, expiring, failed, and pending-countersign calibration records.
+      inputs:
+        labId:
+          title: Lab ID
+          type: string
+          required: false
+          description: Target lab ID (defaults to default-lab).
+        assayId:
+          title: Assay ID
+          type: string
+          required: false
+          description: Optional assay ID filter.
+    - key: get-inventory-burnrate
+      name: Get inventory burn rate and expiry alerts
+      function: rovo-action-router
+      actionVerb: GET
+      description: Returns ledger-derived remaining stock, estimated QC runs/days remaining, and alerts.
+      inputs:
+        labId:
+          title: Lab ID
+          type: string
+          required: false
+          description: Target lab ID (defaults to default-lab).
+    - key: inspect-failure-suspects
+      name: Inspect ranked QC failure suspect leads
+      function: rovo-action-router
+      actionVerb: GET
+      description: Returns deterministic ranked suspects and evidence leads for a failed QC assay.
+      inputs:
+        assayCode:
+          title: Assay Code
+          type: string
+          required: true
+          description: Assay identifier such as ALT, AST, CHOL, or HBA1C.
+    - key: get-weekly-review-status
+      name: Get weekly review packets and sign-off status
+      function: rovo-action-router
+      actionVerb: GET
+      description: Returns pending, overdue, and signed weekly QC review statuses.
+      inputs:
+        labId:
+          title: Lab ID
+          type: string
+          required: false
+          description: Target lab ID (defaults to default-lab).
     - key: create-lab-capa
       name: Create linked de-identified CAPA issue
       function: rovo-action-router

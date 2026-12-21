@@ -68,6 +68,10 @@ export const ALLOWED_TABLES = [
   'qc_values',
   'calibration_schedules',
   'calibrations',
+  'tickets',
+  'ticket_comments',
+  'ticket_events',
+  'attachments',
 ] as const;
 
 export type LabVigilTableName = (typeof ALLOWED_TABLES)[number];
