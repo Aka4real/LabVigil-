@@ -772,6 +772,270 @@ resolver.define('getTeamOwnership', async (req) => {
   }
 });
 
+// ============================================================================
+// M1: Multi-Tenancy, Onboarding Wizard, Personnel, Delegations & Sign-Off PIN
+// ============================================================================
+
+async function importOnboarding() {
+  return import('./services/onboardingService');
+}
+
+resolver.define('listLabs', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const labs = await svc.listLabsForPlatformAdmin(
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    return { ok: true, labs };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('createLab', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as Parameters<typeof svc.createLabTenant>[0];
+    const res = await svc.createLabTenant({
+      ...p,
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('updateLabStatus', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string; status: 'invited' | 'onboarding' | 'live' | 'suspended' | 'archived'; reason?: string };
+    const lab = await svc.updateLabStatus({
+      ...p,
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+    });
+    return { ok: true, lab };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('toggleSupportAccess', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string; enabled: boolean; durationHours?: number };
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const lab = await svc.toggleSupportAccess({
+      labId: p.labId,
+      actor,
+      enabled: Boolean(p.enabled),
+      durationHours: p.durationHours,
+    });
+    return { ok: true, lab };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('getLabProfile', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string };
+    await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const lab = await svc.getLabByIdRaw(String(p.labId ?? ''));
+    return { ok: true, lab };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('updateLabProfile', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string; patch: Parameters<typeof svc.updateLabProfile>[0]['patch'] };
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const lab = await svc.updateLabProfile({ labId: p.labId, actor, patch: p.patch ?? {} });
+    return { ok: true, lab };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('updateLabSettings', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string; settings: Parameters<typeof svc.updateLabSettings>[0]['settings'] };
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const lab = await svc.updateLabSettings({ labId: p.labId, actor, settings: p.settings ?? {} });
+    return { ok: true, lab };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('saveOnboardingStep', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string; step: number; completed: boolean };
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const lab = await svc.saveOnboardingStep({
+      labId: p.labId,
+      actor,
+      step: Number(p.step),
+      completed: Boolean(p.completed),
+    });
+    return { ok: true, lab };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('goLiveLab', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const lab = await svc.goLiveLab({ labId: p.labId, actor });
+    return { ok: true, lab };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('listPersonnel', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const members = await svc.listPersonnel(p.labId, actor);
+    return { ok: true, members };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('invitePersonnel', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof svc.invitePersonnel>[0], 'actor'>;
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const member = await svc.invitePersonnel({ ...p, actor });
+    return { ok: true, member };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('updateMembership', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof svc.updateMembership>[0], 'actor'>;
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const member = await svc.updateMembership({ ...p, actor });
+    return { ok: true, member };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('createDelegation', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof svc.createDelegation>[0], 'actor'>;
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const delegation = await svc.createDelegation({ ...p, actor });
+    return { ok: true, delegation };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('revokeDelegation', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string; delegationId: string };
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    await svc.revokeDelegation({ labId: p.labId, actor, delegationId: p.delegationId });
+    return { ok: true };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('setSignoffPin', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { labId: string; pin: string };
+    const actor = await svc.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await svc.setSignoffPin({ labId: p.labId, actor, pin: String(p.pin ?? '') });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('searchJiraUsers', async (req) => {
+  try {
+    const svc = await importOnboarding();
+    const p = (req?.payload ?? {}) as { query?: string };
+    const users = await svc.searchJiraUsers(String(p.query ?? ''));
+    return { ok: true, users };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**

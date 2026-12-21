@@ -99,10 +99,10 @@ describe('Forge SQL Schema Migrations (v001-v012)', () => {
     shouldFailRun = false;
   });
 
-  it('defines exactly 12 idempotent TiDB tables (v001-v012) with VARCHAR(36) PKs and zero FOREIGN KEYs', () => {
-    expect(SCHEMA_MIGRATIONS).toHaveLength(12);
+  it('preserves all 12 legacy v001-v012 tables and ensures every added migration is TiDB-compliant single-statement DDL', () => {
+    expect(SCHEMA_MIGRATIONS.length).toBeGreaterThanOrEqual(12);
 
-    const expectedTables = [
+    const expectedLegacyTables = [
       'lab_assays',
       'qc_control_lots',
       'qc_control_limit_versions',
@@ -117,37 +117,51 @@ describe('Forge SQL Schema Migrations (v001-v012)', () => {
       'audit_ledger',
     ];
 
-    expect(SCHEMA_MIGRATIONS.map((m) => m.table)).toEqual(expectedTables);
+    const legacy = SCHEMA_MIGRATIONS.slice(0, 12);
+    expect(legacy.map((m) => m.table)).toEqual(expectedLegacyTables);
 
-    SCHEMA_MIGRATIONS.forEach((m, index) => {
+    legacy.forEach((m, index) => {
       const prefix = `v${String(index + 1).padStart(3, '0')}_`;
       expect(m.name.startsWith(prefix)).toBe(true);
       expect(m.ddl).toContain(`CREATE TABLE IF NOT EXISTS ${m.table}`);
       expect(m.ddl).toMatch(/VARCHAR\(36\)\s+PRIMARY KEY/i);
       expect(m.ddl).not.toMatch(/FOREIGN\s+KEY/i);
       expect(m.ddl).not.toMatch(/AUTO_INCREMENT/i);
-      // Single SQL statement per migration
       expect(m.ddl.includes(';')).toBe(false);
     });
+
+    const added = SCHEMA_MIGRATIONS.slice(12);
+    for (const m of added) {
+      expect(m.ddl).not.toMatch(/FOREIGN\s+KEY/i);
+      expect(m.ddl).not.toMatch(/AUTO_INCREMENT/i);
+      expect(m.ddl.includes(';')).toBe(false);
+      if (/^\s*CREATE\s+TABLE/i.test(m.ddl)) {
+        expect(m.ddl).toContain(`CREATE TABLE IF NOT EXISTS ${m.table}`);
+        expect(m.ddl).toMatch(/VARCHAR\(36\)\s+PRIMARY KEY/i);
+      } else {
+        expect(m.ddl).toMatch(/^\s*ALTER\s+TABLE/i);
+        expect(m.ddl).toMatch(/ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS/i);
+      }
+    }
   });
 
-  it('runs all 12 migrations via migrationRunner and sets schema:v012 KVS marker', async () => {
+  it('runs all migrations via migrationRunner and sets schema KVS marker', async () => {
     expect(await isSchemaReady()).toBe(false);
 
     const first = await applySchemaMigrations();
     expect(first.skipped).toBe(false);
-    expect(first.appliedCount).toBe(12);
-    expect(enqueuedMigrations).toHaveLength(12);
+    expect(first.appliedCount).toBe(SCHEMA_MIGRATIONS.length);
+    expect(enqueuedMigrations).toHaveLength(SCHEMA_MIGRATIONS.length);
     expect(kvsStore.has(SCHEMA_VERSION_KEY)).toBe(true);
     expect(await isSchemaReady()).toBe(true);
 
     // Subsequent call short-circuits cleanly
     const second = await applySchemaMigrations();
     expect(second.skipped).toBe(true);
-    expect(enqueuedMigrations).toHaveLength(12);
+    expect(enqueuedMigrations).toHaveLength(SCHEMA_MIGRATIONS.length);
   });
 
-  it('enqueues RUN_MIGRATIONS on install/upgrade and short-circuits hourly watchdog once schema:v012 is set', async () => {
+  it('enqueues RUN_MIGRATIONS on install/upgrade and short-circuits hourly watchdog once schema marker is set', async () => {
     const installRes = await lifecycleHandler({ eventType: 'avi:forge:installed:app' });
     expect(installRes.status).toBe('MIGRATION_QUEUED');
     expect(pushedQueueEvents).toHaveLength(1);
@@ -168,10 +182,10 @@ describe('Forge SQL Schema Migrations (v001-v012)', () => {
     expect(workerRes).toEqual({
       status: 'MIGRATIONS_APPLIED',
       version: 'v012',
-      appliedCount: 12,
+      appliedCount: SCHEMA_MIGRATIONS.length,
     });
 
-    // Watchdog after schema:v012 is set must short-circuit without pushing to queue
+    // Watchdog after schema marker is set must short-circuit without pushing to queue
     const watchdogAfter = await lifecycleHandler({ context: { moduleKey: 'labvigil-schema-watchdog' } });
     expect(watchdogAfter.status).toBe('SCHEMA_ALREADY_READY');
     expect(pushedQueueEvents).toHaveLength(2);

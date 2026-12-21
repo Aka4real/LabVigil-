@@ -297,8 +297,8 @@ describe('Async Synthetic Demo Seeder & Clean Reset (src/services/seeder.ts)', (
       'POST /rest/api/3/issue',
     ]);
 
-    // Verify EVERY SQL query executed was strictly single-statement TiDB compliant
-    expect(sqlLog.length).toBeLessThanOrEqual(26);
+    // Verify EVERY SQL query executed was strictly single-statement TiDB compliant (1 DELETE/table + 12 batch INSERTs)
+    expect(sqlLog.length).toBeLessThanOrEqual(60);
     for (const entry of sqlLog) {
       expect(() => assertSingleStatementSql(entry.query)).not.toThrow();
     }

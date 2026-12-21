@@ -134,7 +134,7 @@ export interface SeedStatusRecord {
   readonly jiraIssueId: string;
   readonly jiraIssueCreated: boolean;
   readonly auditChainStatus: 'CHAIN_INTACT' | 'CHAIN_TAMPERED' | 'EMPTY';
-  readonly counts: Record<LabVigilTableName, number>;
+  readonly counts: Partial<Record<LabVigilTableName, number>>;
 }
 
 export interface SeedDemoResult extends SeedStatusRecord {
@@ -145,7 +145,7 @@ export interface ResetDemoResult {
   readonly status: 'RESET_COMPLETE';
   readonly resetAt: string;
   readonly durationMs: number;
-  readonly deletedCounts: Record<LabVigilTableName, number>;
+  readonly deletedCounts: Partial<Record<LabVigilTableName, number>>;
 }
 
 interface SeedLockValue {
@@ -1659,7 +1659,7 @@ export async function seedDemoData(options: SeedDemoOptions = {}): Promise<SeedD
     await insertAuditEntriesBatch(dataset.auditEntries);
 
     const chainCheck = verifyAuditChain(dataset.auditEntries);
-    const counts: Record<LabVigilTableName, number> = {
+    const counts: Partial<Record<LabVigilTableName, number>> = {
       lab_assays: dataset.assays.length,
       qc_control_lots: dataset.controlLots.length,
       qc_control_limit_versions: dataset.limitVersions.length,

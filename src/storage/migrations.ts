@@ -248,6 +248,186 @@ export const CREATE_AUDIT_LEDGER_TABLE = `CREATE TABLE IF NOT EXISTS audit_ledge
   INDEX idx_audit_entity (entity_ref, seq_no)
 )`;
 
+export const CREATE_LABS_TABLE = `CREATE TABLE IF NOT EXISTS labs (
+  id VARCHAR(36) PRIMARY KEY,
+  name VARCHAR(160) NOT NULL,
+  slug VARCHAR(80) NOT NULL UNIQUE,
+  facility_code VARCHAR(48) DEFAULT NULL,
+  accreditation_no VARCHAR(80) DEFAULT NULL,
+  accreditation_standard VARCHAR(80) DEFAULT 'ISO 15189:2022',
+  address VARCHAR(255) DEFAULT NULL,
+  country VARCHAR(80) NOT NULL DEFAULT 'US',
+  timezone VARCHAR(64) NOT NULL DEFAULT 'UTC',
+  contact_email VARCHAR(160) DEFAULT NULL,
+  contact_phone VARCHAR(48) DEFAULT NULL,
+  lab_type VARCHAR(64) DEFAULT 'Clinical Diagnostic',
+  logo_attachment_id VARCHAR(36) DEFAULT NULL,
+  departments_json TEXT,
+  settings_json TEXT,
+  onboarding_state_json TEXT,
+  status VARCHAR(24) NOT NULL DEFAULT 'onboarding',
+  plan VARCHAR(32) NOT NULL DEFAULT 'standard',
+  support_access_enabled TINYINT(1) NOT NULL DEFAULT 0,
+  support_access_expires_at DATETIME DEFAULT NULL,
+  registered_at DATETIME NOT NULL,
+  version INT NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  INDEX idx_labs_status (status)
+)`;
+
+export const CREATE_PLATFORM_ADMINS_TABLE = `CREATE TABLE IF NOT EXISTS platform_admins (
+  id VARCHAR(36) PRIMARY KEY,
+  account_id VARCHAR(128) NOT NULL UNIQUE,
+  display_name VARCHAR(120) NOT NULL,
+  is_active TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL
+)`;
+
+export const CREATE_LAB_MEMBERSHIPS_TABLE = `CREATE TABLE IF NOT EXISTS lab_memberships (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  user_id VARCHAR(128) NOT NULL,
+  display_name VARCHAR(120) NOT NULL,
+  designation VARCHAR(96) DEFAULT NULL,
+  department VARCHAR(64) DEFAULT NULL,
+  role VARCHAR(32) NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'active',
+  staff_no VARCHAR(48) DEFAULT NULL,
+  registration_no VARCHAR(64) DEFAULT NULL,
+  assigned_benches_json TEXT,
+  assigned_instrument_ids_json TEXT,
+  capability_overrides_json TEXT,
+  invited_by VARCHAR(128) DEFAULT NULL,
+  last_activity_at DATETIME DEFAULT NULL,
+  version INT NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_lab_membership (lab_id, user_id),
+  INDEX idx_membership_lab_role (lab_id, role, status)
+)`;
+
+export const CREATE_ROLE_DEFINITIONS_TABLE = `CREATE TABLE IF NOT EXISTS role_definitions (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  role_key VARCHAR(48) NOT NULL,
+  label VARCHAR(96) NOT NULL,
+  capabilities_json TEXT NOT NULL,
+  is_custom TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_lab_role_def (lab_id, role_key)
+)`;
+
+export const CREATE_ROLE_DELEGATIONS_TABLE = `CREATE TABLE IF NOT EXISTS role_delegations (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  from_user VARCHAR(128) NOT NULL,
+  to_user VARCHAR(128) NOT NULL,
+  scope_json TEXT NOT NULL,
+  starts_at DATETIME NOT NULL,
+  ends_at DATETIME NOT NULL,
+  revoked_at DATETIME DEFAULT NULL,
+  reason VARCHAR(255) DEFAULT NULL,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  INDEX idx_delegation_lab_user (lab_id, to_user, ends_at)
+)`;
+
+export const CREATE_USER_SIGNOFF_PINS_TABLE = `CREATE TABLE IF NOT EXISTS user_signoff_pins (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  account_id VARCHAR(128) NOT NULL,
+  pin_hash VARCHAR(128) NOT NULL,
+  pin_salt VARCHAR(64) NOT NULL,
+  failed_attempts INT NOT NULL DEFAULT 0,
+  locked_until DATETIME DEFAULT NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_lab_user_pin (lab_id, account_id)
+)`;
+
+export const ALTER_LAB_ASSAYS_V016 = `ALTER TABLE lab_assays
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab',
+  ADD COLUMN IF NOT EXISTS instrument_id VARCHAR(36) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS analyte_id VARCHAR(36) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS method VARCHAR(96) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS analytical_principle VARCHAR(120) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS unit VARCHAR(32) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS decimals TINYINT DEFAULT 2,
+  ADD COLUMN IF NOT EXISTS range_low DECIMAL(12,4) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS range_high DECIMAL(12,4) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS calibration_interval_days INT DEFAULT 30,
+  ADD COLUMN IF NOT EXISTS onboard_stability_days INT DEFAULT 28,
+  ADD COLUMN IF NOT EXISTS max_retries_override INT DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS default_reagent_product_id VARCHAR(36) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS default_calibrator_product_id VARCHAR(36) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS reporting_status VARCHAR(24) NOT NULL DEFAULT 'RELEASED',
+  ADD COLUMN IF NOT EXISTS active TINYINT(1) NOT NULL DEFAULT 1`;
+
+export const ALTER_QC_CONTROL_LOTS_V016 = `ALTER TABLE qc_control_lots
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab',
+  ADD COLUMN IF NOT EXISTS opened_at DATETIME DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS onboard_at DATETIME DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS open_stability_days INT DEFAULT 30,
+  ADD COLUMN IF NOT EXISTS open_expiry DATE DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS status VARCHAR(24) NOT NULL DEFAULT 'in_use'`;
+
+export const ALTER_QC_CONTROL_LIMIT_VERSIONS_V016 = `ALTER TABLE qc_control_limit_versions
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab',
+  ADD COLUMN IF NOT EXISTS target_status VARCHAR(24) NOT NULL DEFAULT 'lab_established',
+  ADD COLUMN IF NOT EXISTS source_range_basis VARCHAR(16) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS n_points INT DEFAULT 20,
+  ADD COLUMN IF NOT EXISTS proposed_by VARCHAR(128) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS reason VARCHAR(255) DEFAULT NULL`;
+
+export const ALTER_QC_RUNS_V016 = `ALTER TABLE qc_runs
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab',
+  ADD COLUMN IF NOT EXISTS qc_event_id VARCHAR(36) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS session_id VARCHAR(36) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS attempt_no INT NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS parent_run_id VARCHAR(36) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS calibration_id VARCHAR(36) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS client_request_id VARCHAR(64) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS trigger_kind VARCHAR(32) NOT NULL DEFAULT 'scheduled',
+  ADD COLUMN IF NOT EXISTS post_escalation_run TINYINT(1) NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS comment TEXT`;
+
+export const ALTER_REAGENT_LOTS_V016 = `ALTER TABLE reagent_lots
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab',
+  ADD COLUMN IF NOT EXISTS opened_at DATETIME DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS onboard_at DATETIME DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS open_stability_days INT DEFAULT 28,
+  ADD COLUMN IF NOT EXISTS open_expiry DATE DEFAULT NULL`;
+
+export const ALTER_REAGENT_LTLV_STUDIES_V016 = `ALTER TABLE reagent_ltlv_studies
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab'`;
+
+export const ALTER_PT_EVENTS_V016 = `ALTER TABLE pt_events
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab'`;
+
+export const ALTER_ENV_SENSORS_LOGS_V016 = `ALTER TABLE env_sensors_logs
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab'`;
+
+export const ALTER_STAFF_COMPETENCIES_V016 = `ALTER TABLE staff_competencies
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab'`;
+
+export const ALTER_CAPA_RECORDS_V016 = `ALTER TABLE capa_records
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab'`;
+
+export const ALTER_CAPA_LOOKBACK_SPECIMENS_V016 = `ALTER TABLE capa_lookback_specimens
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab'`;
+
+export const ALTER_AUDIT_LEDGER_V016 = `ALTER TABLE audit_ledger
+  ADD COLUMN IF NOT EXISTS lab_id VARCHAR(36) NOT NULL DEFAULT 'default-lab',
+  ADD COLUMN IF NOT EXISTS lab_seq_no BIGINT DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS lab_prev_hash CHAR(64) DEFAULT NULL,
+  ADD COLUMN IF NOT EXISTS lab_entry_hash CHAR(64) DEFAULT NULL`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -269,6 +449,26 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
     ddl: CREATE_CAPA_LOOKBACK_SPECIMENS_TABLE,
   },
   { name: 'v012_audit_ledger', table: 'audit_ledger', ddl: CREATE_AUDIT_LEDGER_TABLE },
+  // M1: Multi-Tenancy, Onboarding & RBAC
+  { name: 'v013a_labs', table: 'labs', ddl: CREATE_LABS_TABLE },
+  { name: 'v013b_platform_admins', table: 'platform_admins', ddl: CREATE_PLATFORM_ADMINS_TABLE },
+  { name: 'v013c_lab_memberships', table: 'lab_memberships', ddl: CREATE_LAB_MEMBERSHIPS_TABLE },
+  { name: 'v013d_role_definitions', table: 'role_definitions', ddl: CREATE_ROLE_DEFINITIONS_TABLE },
+  { name: 'v013e_role_delegations', table: 'role_delegations', ddl: CREATE_ROLE_DELEGATIONS_TABLE },
+  { name: 'v013f_user_signoff_pins', table: 'user_signoff_pins', ddl: CREATE_USER_SIGNOFF_PINS_TABLE },
+  // M1: Additive multi-tenant extensions on v001-v012
+  { name: 'v016a_alter_lab_assays', table: 'lab_assays', ddl: ALTER_LAB_ASSAYS_V016 },
+  { name: 'v016b_alter_qc_control_lots', table: 'qc_control_lots', ddl: ALTER_QC_CONTROL_LOTS_V016 },
+  { name: 'v016c_alter_qc_control_limit_versions', table: 'qc_control_limit_versions', ddl: ALTER_QC_CONTROL_LIMIT_VERSIONS_V016 },
+  { name: 'v016d_alter_qc_runs', table: 'qc_runs', ddl: ALTER_QC_RUNS_V016 },
+  { name: 'v016e_alter_reagent_lots', table: 'reagent_lots', ddl: ALTER_REAGENT_LOTS_V016 },
+  { name: 'v016f_alter_reagent_ltlv_studies', table: 'reagent_ltlv_studies', ddl: ALTER_REAGENT_LTLV_STUDIES_V016 },
+  { name: 'v016g_alter_pt_events', table: 'pt_events', ddl: ALTER_PT_EVENTS_V016 },
+  { name: 'v016h_alter_env_sensors_logs', table: 'env_sensors_logs', ddl: ALTER_ENV_SENSORS_LOGS_V016 },
+  { name: 'v016i_alter_staff_competencies', table: 'staff_competencies', ddl: ALTER_STAFF_COMPETENCIES_V016 },
+  { name: 'v016j_alter_capa_records', table: 'capa_records', ddl: ALTER_CAPA_RECORDS_V016 },
+  { name: 'v016k_alter_capa_lookback_specimens', table: 'capa_lookback_specimens', ddl: ALTER_CAPA_LOOKBACK_SPECIMENS_V016 },
+  { name: 'v016l_alter_audit_ledger', table: 'audit_ledger', ddl: ALTER_AUDIT_LEDGER_V016 },
 ] as const;
 
 export interface SchemaReadyMarker {

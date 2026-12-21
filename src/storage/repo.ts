@@ -44,6 +44,12 @@ export const ALLOWED_TABLES = [
   'capa_records',
   'capa_lookback_specimens',
   'audit_ledger',
+  'labs',
+  'platform_admins',
+  'lab_memberships',
+  'role_definitions',
+  'role_delegations',
+  'user_signoff_pins',
 ] as const;
 
 export type LabVigilTableName = (typeof ALLOWED_TABLES)[number];
@@ -1919,9 +1925,17 @@ export async function getAllTableRowCounts(): Promise<Record<LabVigilTableName, 
  */
 export async function truncateAllTables(): Promise<Record<LabVigilTableName, number>> {
   const deleted = {} as Record<LabVigilTableName, number>;
-  // Clear child/dependent logical tables before catalog tables for clean readability
-  const orderedTables = SCHEMA_MIGRATIONS.map((m) => m.table as LabVigilTableName).reverse();
-  for (const table of orderedTables) {
+  // Clear child/dependent logical tables once each in reverse order (deduplicating ALTER migrations)
+  const seen = new Set<LabVigilTableName>();
+  const uniqueTables: LabVigilTableName[] = [];
+  for (const m of [...SCHEMA_MIGRATIONS].reverse()) {
+    const tbl = m.table as LabVigilTableName;
+    if (!seen.has(tbl) && ALLOWED_TABLE_SET.has(tbl)) {
+      seen.add(tbl);
+      uniqueTables.push(tbl);
+    }
+  }
+  for (const table of uniqueTables) {
     assertValidTable(table);
     const res = await executeDml(`DELETE FROM \`${table}\``);
     deleted[table] = res.affectedRows;

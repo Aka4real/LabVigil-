@@ -1,34 +1,27 @@
+import { randomUUID } from 'node:crypto';
+import type { UpdateQueryResponse } from '@forge/sql';
+import {
+  can,
+  Capability,
+  PresetRole,
+  RbacActor,
+  RbacResource,
+  RoleDelegation,
+} from '../engine/rbac';
 import {
   appendAuditEntry,
+  executeDml,
   LabVigilTableName,
   queryRows,
-  executeDml,
   SqlPrimitive,
+  OptimisticLockConflictError,
+  batchInsert,
 } from './repo';
-import type { UpdateQueryResponse } from '@forge/sql';
 
-export type PresetRole =
-  | 'platform_admin'
-  | 'director'
-  | 'deputy_director'
-  | 'quality_manager'
-  | 'senior_scientist'
-  | 'scientist'
-  | 'new_scientist'
-  | 'technician'
-  | 'inventory_officer';
+export type { PresetRole };
 
-export interface ScopedActor {
-  readonly accountId: string;
-  readonly labId: string;
-  readonly role: PresetRole;
-  readonly status: 'invited' | 'active' | 'suspended';
-  readonly assignedBenches?: readonly string[];
-  readonly assignedInstrumentIds?: readonly string[];
-  readonly capabilityOverrides?: Readonly<Record<string, boolean>>;
-  readonly isPlatformAdmin?: boolean;
-  readonly supportAccessEnabled?: boolean;
-  readonly supportAccessExpiresAt?: string | null;
+export interface ScopedActor extends RbacActor {
+  readonly displayName?: string;
 }
 
 export class CrossTenantAccessError extends Error {
@@ -56,11 +49,21 @@ export interface ScopedRepo {
   readonly actor: ScopedActor;
   readonly isReadOnlySupport: boolean;
   assertTenant(resourceLabId: string, entityRef?: string): Promise<void>;
+  requireCapability(
+    capability: Capability,
+    resource?: Partial<RbacResource>,
+  ): Promise<{ requiresCountersign: boolean; mode: string }>;
   selectByLab<TRow>(
     table: LabVigilTableName,
     whereClause?: string,
     params?: readonly SqlPrimitive[],
+    orderBy?: string,
   ): Promise<TRow[]>;
+  insertByLab(
+    table: LabVigilTableName,
+    columns: readonly string[],
+    rowValues: readonly SqlPrimitive[],
+  ): Promise<void>;
   updateByIdAndLab(
     table: LabVigilTableName,
     id: string,
@@ -69,7 +72,7 @@ export interface ScopedRepo {
     expectedVersion?: number,
   ): Promise<UpdateQueryResponse>;
   audit(params: {
-    eventId: string;
+    eventId?: string;
     eventType: string;
     entityRef: string;
     payload: Record<string, unknown>;
@@ -77,8 +80,10 @@ export interface ScopedRepo {
 }
 
 /**
- * M0 ScopedRepo skeleton. Expanded in M1 with full server-side `can()` checks
- * from `src/engine/rbac.ts`, membership verification, and per-lab SHA-256 chain.
+ * Mandatory tenant-scoped, RBAC-enforced Forge SQL repository wrapper.
+ * Every read injects `WHERE lab_id = ?`, every write enforces `can()` and
+ * blocks read-only Platform Admin support access, and every denied cross-tenant
+ * or unauthorized action writes a Zero-PHI audit event.
  */
 export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo {
   const normalizedLabId = labId.trim();
@@ -86,42 +91,76 @@ export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo 
     throw new CrossTenantAccessError('A non-empty labId is required to open a ScopedRepo.');
   }
 
-  const supportActive =
-    Boolean(actor.isPlatformAdmin) &&
-    Boolean(actor.supportAccessEnabled) &&
-    (!actor.supportAccessExpiresAt || Date.parse(actor.supportAccessExpiresAt) > Date.now());
+  const supportDecision = can(actor, 'audit.view', {
+    labId: normalizedLabId,
+    readOnly: true,
+  });
 
-  if (actor.labId !== normalizedLabId && !supportActive) {
+  if (actor.labId !== normalizedLabId && !supportDecision.allowed) {
     throw new CrossTenantAccessError(
       `Actor '${actor.accountId}' (lab '${actor.labId}') cannot access lab '${normalizedLabId}'.`,
     );
   }
 
-  if (actor.status !== 'active' && !supportActive) {
+  const isReadOnlySupport = Boolean(actor.isPlatformAdmin) && actor.labId !== normalizedLabId;
+
+  if (!isReadOnlySupport && actor.status !== 'active') {
     throw new UnauthorizedActionError(
       `Actor '${actor.accountId}' membership is '${actor.status}', not 'active'.`,
     );
   }
 
-  const isReadOnlySupport = supportActive && actor.labId !== normalizedLabId;
+  const logDenial = async (
+    eventType: string,
+    entityRef: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> => {
+    await appendAuditEntry({
+      eventId: randomUUID(),
+      actorAccountId: actor.accountId,
+      eventType,
+      entityRef,
+      payload: {
+        ...payload,
+        actorLabId: actor.labId,
+        targetLabId: normalizedLabId,
+        roleAtAction: actor.role,
+      },
+    }).catch(() => undefined);
+  };
 
   const assertTenant = async (resourceLabId: string, entityRef?: string): Promise<void> => {
     if (resourceLabId !== normalizedLabId) {
-      await appendAuditEntry({
-        eventId: `xtenant-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        actorAccountId: actor.accountId,
-        eventType: 'ACCESS_DENIED_CROSS_TENANT',
-        entityRef: entityRef ?? resourceLabId,
-        payload: {
-          actorLabId: actor.labId,
-          targetLabId: resourceLabId,
-          role: actor.role,
-        },
-      }).catch(() => undefined);
+      await logDenial('ACCESS_DENIED_CROSS_TENANT', entityRef ?? resourceLabId, {
+        resourceLabId,
+      });
       throw new CrossTenantAccessError(
         `Cross-tenant access denied: resource belongs to '${resourceLabId}', expected '${normalizedLabId}'.`,
       );
     }
+  };
+
+  const requireCapability = async (
+    capability: Capability,
+    resource: Partial<RbacResource> = {},
+  ): Promise<{ requiresCountersign: boolean; mode: string }> => {
+    const fullResource: RbacResource = {
+      ...resource,
+      labId: resource.labId ?? normalizedLabId,
+    };
+    const decision = can(actor, capability, fullResource);
+    if (!decision.allowed) {
+      const eventType = decision.auditEventType ?? 'ACCESS_DENIED_CAPABILITY';
+      await logDenial(eventType, `${capability}:${fullResource.labId}`, {
+        capability,
+        reason: decision.reason,
+      });
+      if (eventType === 'ACCESS_DENIED_CROSS_TENANT') {
+        throw new CrossTenantAccessError(decision.reason);
+      }
+      throw new UnauthorizedActionError(decision.reason);
+    }
+    return { requiresCountersign: decision.requiresCountersign, mode: decision.mode };
   };
 
   return {
@@ -129,16 +168,41 @@ export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo 
     actor,
     isReadOnlySupport,
     assertTenant,
+    requireCapability,
     async selectByLab<TRow>(
       table: LabVigilTableName,
       whereClause?: string,
       params: readonly SqlPrimitive[] = [],
+      orderBy?: string,
     ): Promise<TRow[]> {
       const clause = whereClause ? ` AND (${whereClause})` : '';
+      const orderSql = orderBy ? ` ORDER BY ${orderBy}` : '';
       return queryRows<TRow>(
-        `SELECT * FROM \`${table}\` WHERE \`lab_id\` = ?${clause}`,
+        `SELECT * FROM \`${table}\` WHERE \`lab_id\` = ?${clause}${orderSql}`,
         [normalizedLabId, ...params],
       );
+    },
+    async insertByLab(
+      table: LabVigilTableName,
+      columns: readonly string[],
+      rowValues: readonly SqlPrimitive[],
+    ): Promise<void> {
+      if (isReadOnlySupport) {
+        await logDenial('ACCESS_DENIED_CAPABILITY', `${table}:insert`, {
+          reason: 'Platform Admin read-only support cannot mutate records.',
+        });
+        throw new UnauthorizedActionError('Platform Admin support access is strictly read-only.');
+      }
+      const hasLabId = columns.includes('lab_id');
+      const finalCols = hasLabId ? columns : ['lab_id', ...columns];
+      const finalVals = hasLabId ? rowValues : [normalizedLabId, ...rowValues];
+      if (hasLabId) {
+        const idx = columns.indexOf('lab_id');
+        if (rowValues[idx] !== normalizedLabId) {
+          await assertTenant(String(rowValues[idx] ?? ''), `${table}:insert`);
+        }
+      }
+      await batchInsert(table, finalCols, [finalVals]);
     },
     async updateByIdAndLab(
       table: LabVigilTableName,
@@ -148,15 +212,20 @@ export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo 
       expectedVersion?: number,
     ): Promise<UpdateQueryResponse> {
       if (isReadOnlySupport) {
-        throw new UnauthorizedActionError(
-          'Platform Admin support access is strictly read-only.',
-        );
+        await logDenial('ACCESS_DENIED_CAPABILITY', `${table}:${id}`, {
+          reason: 'Platform Admin read-only support cannot mutate records.',
+        });
+        throw new UnauthorizedActionError('Platform Admin support access is strictly read-only.');
       }
       if (expectedVersion !== undefined) {
-        return executeDml(
-          `UPDATE \`${table}\` SET ${setClause} WHERE \`id\` = ? AND \`lab_id\` = ? AND \`version\` = ?`,
+        const res = await executeDml(
+          `UPDATE \`${table}\` SET ${setClause}, \`version\` = \`version\` + 1 WHERE \`id\` = ? AND \`lab_id\` = ? AND \`version\` = ?`,
           [...params, id, normalizedLabId, expectedVersion],
         );
+        if (res.affectedRows === 0) {
+          throw new OptimisticLockConflictError(table, id, expectedVersion);
+        }
+        return res;
       }
       return executeDml(
         `UPDATE \`${table}\` SET ${setClause} WHERE \`id\` = ? AND \`lab_id\` = ?`,
@@ -165,7 +234,7 @@ export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo 
     },
     async audit(params) {
       await appendAuditEntry({
-        eventId: params.eventId,
+        eventId: params.eventId ?? randomUUID(),
         actorAccountId: actor.accountId,
         eventType: params.eventType,
         entityRef: params.entityRef,
@@ -177,4 +246,35 @@ export function createScopedRepo(labId: string, actor: ScopedActor): ScopedRepo 
       });
     },
   };
+}
+
+/**
+ * Loads active delegations for an actor inside a lab from Forge SQL.
+ */
+export async function loadActiveDelegationsForUser(
+  labId: string,
+  accountId: string,
+): Promise<RoleDelegation[]> {
+  const rows = await queryRows<Record<string, unknown>>(
+    'SELECT * FROM `role_delegations` WHERE `lab_id` = ? AND `to_user` = ? AND `revoked_at` IS NULL',
+    [labId, accountId],
+  );
+  return rows.map((r) => {
+    let scope: Capability[] = [];
+    try {
+      scope = JSON.parse(String(r.scope_json ?? '[]')) as Capability[];
+    } catch {
+      scope = [];
+    }
+    return {
+      id: String(r.id),
+      labId: String(r.lab_id),
+      fromUser: String(r.from_user),
+      toUser: String(r.to_user),
+      scope,
+      startsAt: String(r.starts_at),
+      endsAt: String(r.ends_at),
+      revokedAt: r.revoked_at ? String(r.revoked_at) : null,
+    };
+  });
 }

@@ -6,8 +6,8 @@
 | Milestone | Status | Summary | Verification Gate |
 | :--- | :--- | :--- | :--- |
 | **M0 — Foundation & Repo Audit** | Done | Audit docs, `ScopedRepo` skeleton, `tokens.css` light/dark & responsive base, `i18n/en.ts`, `GlossaryTooltip`, guardrail tests (`schemaNoPhi`, `engine/purity`, `manifest`) | Passed (`typecheck`, 16 Vitest suites / 216 tests, `build:ui`; `forge lint` CLI absent — covered by `tests/manifest.test.ts`) |
-| **M1 — Multi-Tenancy, Onboarding & Unified RBAC** | In Progress | `src/engine/rbac.ts`, migrations `v013` + `v016`, `ScopedRepo`, `pinCrypto.ts`, `onboardingService.ts`, Platform Console, 10-step Wizard, People & Settings UI, cross-lab & RBAC matrix tests | Pending |
-| **M2 — Equipment, Panels, Assays & CSV Import** | Pending | Migrations `v014` + `v015`, `catalogService.ts`, Selectra/AutoBio starter presets, `is_calculated` filtering, bulk CSV import modal, Setup UI | Pending |
+| **M1 — Multi-Tenancy, Onboarding & Unified RBAC** | Done | `src/engine/rbac.ts`, migrations `v013a–f` + `v016a–l`, `ScopedRepo`, `pinCrypto.ts`, `onboardingService.ts`, Platform Console, 10-step Wizard, People & Settings UI, cross-lab & RBAC matrix tests | Passed (`typecheck`, 18 Vitest suites / 232 tests, `build:ui`) |
+| **M2 — Equipment, Panels, Assays & CSV Import** | In Progress | Migrations `v014` + `v015`, `catalogService.ts`, Selectra/AutoBio starter presets, `is_calculated` filtering, bulk CSV import modal, Setup UI | Pending |
 | **M3 — Batch Inventory, Ledger & 20-pt Limit Wizard** | Pending | `inventoryBurnRate.ts`, `stats.ts`, migrations `v017` + `v018`, `inventoryService.ts`, patient-tally sync, Stock UI, Limit Wizard | Pending |
 | **M4 — Westgard 14 Vectors & Daily QC Bench** | Pending | Upgraded `westgard.ts` (`evaluateRun`, dual-stream, `7T`, plain messages), migrations `v021`, `TodayBenchView`, `FastPanelEntryDrawer`, upgraded `LeveyJenningsSvg` | Pending |
 | **M5 — Calibration & Root-Cause Investigator** | Pending | `investigator.ts` (`SUSPECT_RULES`), migrations `v020`, `calibrationService.ts`, triggered QC hooks, `CalibrationsView`, `FailureInvestigatorPanel`, `YoudenPlotSvg`, `HistoricalComparisonPanel` | Pending |

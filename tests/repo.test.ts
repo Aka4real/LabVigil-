@@ -267,11 +267,11 @@ describe('Forge SQL Repository (src/storage/repo.ts)', () => {
   });
 
   describe('truncateAllTables', () => {
-    it('executes 12 single-statement DELETE FROM statements covering all 12 tables', async () => {
+    it('executes one single-statement DELETE FROM per unique table in ALLOWED_TABLES', async () => {
       mockAffectedRows = 3;
       const deleted = await truncateAllTables();
 
-      expect(executedCalls).toHaveLength(12);
+      expect(executedCalls).toHaveLength(ALLOWED_TABLES.length);
       for (const call of executedCalls) {
         expect(call.query).toMatch(/^DELETE FROM `[a-z0-9_]+`$/);
       }
