@@ -17,10 +17,11 @@ const STEPS = [
 
 interface OnboardingWizardViewProps {
   labId: string;
+  canManage?: boolean;
   onNavigate?: (tab: string) => void;
 }
 
-export function OnboardingWizardView({ labId, onNavigate }: OnboardingWizardViewProps) {
+export function OnboardingWizardView({ labId, canManage = false, onNavigate }: OnboardingWizardViewProps) {
   const [lab, setLab] = useState<LabRecordDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -88,6 +89,11 @@ export function OnboardingWizardView({ labId, onNavigate }: OnboardingWizardView
           <div style={{ width: `${pct}%`, height: '100%', background: 'var(--lv-accent)' }} />
         </div>
 
+        {!canManage && (
+          <div className="lv-banner lv-banner-warn" role="note">
+            View-only — only the Laboratory Director can mark onboarding steps complete or take the laboratory live.
+          </div>
+        )}
         {error && <div className="lv-banner lv-banner-danger" role="alert">{error}</div>}
         {notice && <div className="lv-banner lv-banner-ok" role="status">{notice}</div>}
 
@@ -126,6 +132,7 @@ export function OnboardingWizardView({ labId, onNavigate }: OnboardingWizardView
                   <button
                     type="button"
                     className={`lv-btn lv-btn-sm lv-touch-target ${done ? '' : 'lv-btn-primary'}`}
+                    disabled={!canManage}
                     onClick={() => void toggleStep(item.step, !done)}
                   >
                     {done ? 'Completed (Undo)' : 'Mark Complete'}
@@ -143,7 +150,7 @@ export function OnboardingWizardView({ labId, onNavigate }: OnboardingWizardView
           <button
             type="button"
             className="lv-btn lv-btn-primary lv-touch-target"
-            disabled={!readyForLive || lab?.status === 'live'}
+            disabled={!canManage || !readyForLive || lab?.status === 'live'}
             onClick={() => void handleGoLive()}
           >
             {lab?.status === 'live' ? 'Laboratory Is Live' : 'Verify & Go Live'}

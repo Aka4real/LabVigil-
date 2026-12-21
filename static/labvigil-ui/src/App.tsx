@@ -347,7 +347,9 @@ export function App() {
     labRole === 'deputy_director' ||
     labRole === 'quality_manager' ||
     (hasCap('weekly_review.sign') && hasCap('audit.read'));
-  const canPeople = isPlatformAdmin || hasCap('users.manage') || hasCap('settings.manage');
+  const canManagePersonnel = isPlatformAdmin || capabilities.includes('personnel.manage');
+  const canManageSettings = isPlatformAdmin || capabilities.includes('settings.manage');
+  const canPeople = true; // visible to every role; mutations are gated (view-only for non-admins)
 
   const navItems: NavItemDef[] = useMemo(
     () => [
@@ -1007,6 +1009,7 @@ export function App() {
                   ) : (
                     <OnboardingWizardView
                       labId={activeLabId}
+                      canManage={canManageSettings}
                       onNavigate={(tab) => {
                         if (tab === 'people') selectTab('people');
                         else if (tab === 'stock') selectTab('stock');
@@ -1018,7 +1021,7 @@ export function App() {
               )}
 
               {effectiveTab === 'people' && (
-                <PeopleSettingsView labId={activeLabId} />
+                <PeopleSettingsView labId={activeLabId} canManagePersonnel={canManagePersonnel} canManageSettings={canManageSettings} />
               )}
 
               {effectiveTab === 'audit' && (

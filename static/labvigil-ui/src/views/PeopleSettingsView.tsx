@@ -22,9 +22,11 @@ const ROLE_OPTIONS: PresetRole[] = [
 
 interface PeopleSettingsViewProps {
   labId: string;
+  canManagePersonnel?: boolean;
+  canManageSettings?: boolean;
 }
 
-export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
+export function PeopleSettingsView({ labId, canManagePersonnel = false, canManageSettings = false }: PeopleSettingsViewProps) {
   const [lab, setLab] = useState<LabRecordDto | null>(null);
   const [members, setMembers] = useState<LabMembershipDto[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalDto[]>([]);
@@ -49,8 +51,8 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
         qmsApi.getLabProfile(labId),
         qmsApi.listPersonnel(labId),
         qmsApi.listRecentJobRuns(labId).catch(() => ({ ok: true as const, jobs: [] })),
-        authApi.listPendingApprovals().catch(() => ({ ok: true as const, pending: [] })),
-        authApi.listInvites().catch(() => ({ ok: true as const, invites: [] })),
+        (canManagePersonnel ? authApi.listPendingApprovals() : Promise.resolve({ ok: true as const, pending: [] as PendingApprovalDto[] })).catch(() => ({ ok: true as const, pending: [] })),
+        (canManagePersonnel ? authApi.listInvites() : Promise.resolve({ ok: true as const, invites: [] as LabInviteDto[] })).catch(() => ({ ok: true as const, invites: [] })),
       ]);
       setLab(profileRes.lab);
       setSettings(profileRes.lab?.settings ?? null);
@@ -254,6 +256,13 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
       {error && <div className="lv-banner lv-banner-danger" role="alert">{error}</div>}
       {notice && <div className="lv-banner lv-banner-ok" role="status">{notice}</div>}
 
+      {!canManagePersonnel && (
+        <div className="lv-banner lv-banner-warn" role="note">
+          View-only access — only the Laboratory Director (and Deputy Director where permitted) can add personnel, approve requests, assign roles, issue login links or change laboratory settings.
+        </div>
+      )}
+
+      <fieldset disabled={!canManagePersonnel} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }} className="lv-stack">
       {lab?.labCode && (
         <div className="lv-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
           <div>
@@ -570,6 +579,8 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
         </form>
       )}
 
+      </fieldset>
+
       <div className="lv-grid-2col" style={{ gap: 14 }}>
         <form onSubmit={(e) => void handleSavePin(e)} className="lv-card lv-stack">
           <h3 className="lv-card-title">Personal Sign-Off PIN</h3>
@@ -592,7 +603,7 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
           <p className="lv-muted" style={{ fontSize: 13 }}>
             Currently: <strong>{lab?.supportAccessEnabled ? 'Enabled (Read-Only)' : 'Disabled'}</strong>. Platform Admins never get write access.
           </p>
-          <button type="button" className="lv-btn lv-touch-target" onClick={() => void handleToggleSupport()}>
+          <button type="button" className="lv-btn lv-touch-target" disabled={!canManageSettings} onClick={() => void handleToggleSupport()}>
             {lab?.supportAccessEnabled ? 'Revoke Support Access' : 'Grant 24h Read-Only Access'}
           </button>
         </div>
