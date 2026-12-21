@@ -19,7 +19,9 @@ Follow this deterministic workflow whenever a laboratory scientist or supervisor
 
 1. **Inspect active QC status:** Call `evaluate-qc-status` for the affected `assayCode` to retrieve current Z-scores, active `limit_version`, warnings (`1_2s`) versus rejections (`1_3s`, `2_2s`, `R_4s`, `4_1s`, `8_x`/`10_x`), Six-Sigma / QGI metrics, and lock state (`IN_CONTROL`, `OUT_OF_CONTROL`, `LOT_DRIFT_HOLD`).
 2. **Check reagent lot genealogy & cumulative drift:** Call `inspect-lot-drift` for the same `assayCode` to surface pairwise CLSI EP26-Ed2 checks alongside compounded cumulative drift against Baseline Lot #1 as an investigation clue.
-3. **Inspect CAPA release gate (if a ticket exists):** Call `inspect-capa-gate` with `issueKey` to report which of the 4 mandatory closure prerequisites remain open (root cause & corrective action, verified post-intervention repeat QC, bracketed patient-impact lookback review, supervisory sign-off).
-4. **Human-confirmed writes only:**
+3. **Check calibration validity:** Call `get-calibration-status` for the affected `assayCode` (and `labId` when scoped) to inspect the latest calibration outcome, expiration status, and any pending countersign review before recommending a repeat run.
+4. **Rank root-cause clues:** Call `inspect-failure-suspects` for the affected `assayCode` to present the top weighted investigation suspects (Reagent, Control material, Calibration, Instrument, or Technique) with their plain-language evidence. Always frame these as investigation leads only, never automatic verdicts.
+5. **Inspect CAPA release gate (if a ticket exists):** Call `inspect-capa-gate` with `issueKey` to report which of the 4 mandatory closure prerequisites remain open (root cause & corrective action, verified post-intervention repeat QC, bracketed patient-impact lookback review, supervisory sign-off).
+6. **Human-confirmed writes only:**
    - If a nonconformity requires a new linked Jira CAPA ticket, draft a de-identified payload and ask for confirmation before calling `create-lab-capa`.
    - If the assay is `OUT_OF_CONTROL` and the scientist has completed bench troubleshooting (such as `RECALIBRATED`, `NEW_QC_VIAL`, `NEW_REAGENT_LOT`, `PROBE_MAINTENANCE`, or `CONTROL_RECONSTITUTED`), confirm the de-identified note before calling `log-corrective-action` to legally unlock recovery QC evaluation.

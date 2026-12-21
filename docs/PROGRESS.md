@@ -38,5 +38,5 @@
 
 ## Known Gaps / Environment Notes
 
-- `forge` CLI is not installed in this remote VM; `npm run lint` (`forge lint`) requires local/remote Forge CLI installation and authentication. Static manifest validation runs via `tests/manifest.test.ts` instead.
-- No live Atlassian Jira/Confluence site or headless Lighthouse browser is connected in this sandbox; all Jira/Confluence/Teamwork Graph integrations are verified via unit/integration tests with standalone graceful fallbacks, and responsive/contrast rules are statically verified in CSS/TSX.
+- `forge lint` passed with **0 errors and 0 warnings** via `npx --yes @forge/cli@16.2.0 lint --non-interactive` (after documenting M6 tools in `qc-capa-triage` and `clia-pt-audit` `SKILL.md` playbooks; Forge CLI emitted one non-blocking `PermissionLinter` `"Unknown product"` warning). Static checks also run in `tests/manifest.test.ts`.
+- No live Atlassian Jira/Confluence browser session or headless Lighthouse browser is connected in this sandbox; responsive/contrast rules are statically verified in CSS/TSX. Production installations exist on `enwedogift.atlassian.net` (Jira v2 & Confluence v2).
