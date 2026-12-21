@@ -7,6 +7,7 @@ const kvsStore = new Map<string, unknown>();
 
 let confluenceMode: 'OK' | 'FORBIDDEN' = 'OK';
 let twgMode: 'TEAM_FOUND' | 'HTTP_200_ERRORS' | 'HTTP_500' = 'TEAM_FOUND';
+let failAsUserJira = false;
 let createdIssueCounter = 100;
 const jiraCalls: Array<{ authMode: string; method: string; path: string; body?: string }> = [];
 const confluenceCalls: Array<{ authMode: string; method: string; path: string; body?: string }> = [];
@@ -201,6 +202,9 @@ vi.mock('@forge/api', () => {
     requestJira: vi.fn(async (r: { value: string }, init?: { method?: string; body?: string }) => {
       const method = init?.method ?? 'GET';
       jiraCalls.push({ authMode, method, path: r.value, body: init?.body });
+      if (failAsUserJira && authMode === 'asUser') {
+        return resp(403, { error: 'User cannot access project' });
+      }
       if (r.value.startsWith('/rest/api/3/project/search')) {
         return resp(200, { values: [{ id: '10000', key: 'LAB', lead: { accountId: 'acc-lead', displayName: 'Dr. Lead' } }] });
       }
@@ -251,6 +255,24 @@ vi.mock('@forge/api', () => {
           errors: [{ message: 'Teamwork Graph schema unavailable on site' }],
         });
       }
+      if (_q.includes('jiraSpaceWorkItems')) {
+        return resp(200, {
+          data: {
+            jiraSpaceWorkItems: {
+              edges: [
+                {
+                  node: {
+                    __typename: 'JiraWorkItem',
+                    id: 'ari:cloud:jira:cloud-1234:issue/50101',
+                    title: 'Investigate HbA1c 2_2s Westgard shift',
+                    status: { name: 'In Progress' },
+                  },
+                },
+              ],
+            },
+          },
+        });
+      }
       return resp(200, {
         data: {
           atlassianTeamsBySpace: {
@@ -299,6 +321,7 @@ import { buildCapaEvidencePack } from '../src/services/evidencePack';
 import {
   adjudicateLookbackSpecimenWorkflow,
   createControlLimitVersionWorkflow,
+  createLinkedCapaWorkflow,
   importCsvIqcWorkflow,
   logCorrectiveActionWorkflow,
   recordEnvReadingWorkflow,
@@ -330,21 +353,54 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
     twgCalls.length = 0;
     confluenceMode = 'OK';
     twgMode = 'TEAM_FOUND';
+    failAsUserJira = false;
     createdIssueCounter = 100;
     await seedDemoData({ projectKey: 'LAB', actorAccountId: 'seed-bot' });
   });
 
   describe('Teamwork Graph client (src/services/twgClient.ts)', () => {
-    it('queries atlassianTeamsBySpace with labvigil_spaceTeams operationName and interactive api.asUser() without offline impersonation args', async () => {
+    it('queries atlassianTeamsBySpace and jiraSpaceWorkItems via interactive api.asUser() without offline impersonation args', async () => {
       const res = await getSpaceTeamOwnership({ projectKey: 'LAB', accountId: 'acc-judge' });
       expect(res.source).toBe('TEAMWORK_GRAPH');
       expect(res.teams).toHaveLength(1);
       expect(res.teams[0]!.displayName).toBe('Clinical Pathology QA Team');
+      expect(res.spaceWorkItems).toHaveLength(1);
+      expect(res.spaceWorkItems[0]!.title).toBe('Investigate HbA1c 2_2s Westgard shift');
+      expect(res.graphQueriesExecuted).toEqual(['labvigil_spaceTeams', 'labvigil_spaceWorkItems']);
       expect(res.spaceAri).toBe('ari:cloud:jira:cloud-1234:project/10000');
       expect(twgCalls[0]).toMatchObject({
         authMode: 'asUser',
         operationName: 'labvigil_spaceTeams',
       });
+      expect(twgCalls[1]).toMatchObject({
+        authMode: 'asUser',
+        operationName: 'labvigil_spaceWorkItems',
+      });
+    });
+
+    it('falls back from asUser to asApp on Jira project lookup for TWG and interactive CAPA creation', async () => {
+      failAsUserJira = true;
+      jiraCalls.length = 0;
+
+      const ownership = await getSpaceTeamOwnership({ projectKey: 'LAB', accountId: 'acc-judge' });
+      expect(ownership.spaceAri).toBe('ari:cloud:jira:cloud-1234:project/10000');
+      expect(jiraCalls.some((c) => c.authMode === 'asUser' && c.path === '/rest/api/3/project/LAB')).toBe(true);
+      expect(jiraCalls.some((c) => c.authMode === 'asApp' && c.path === '/rest/api/3/project/LAB')).toBe(true);
+
+      jiraCalls.length = 0;
+      const hba1c = (await getAssayByCode('HBA1C'))!;
+      const capaOut = await createLinkedCapaWorkflow({
+        assay: hba1c,
+        sourceType: 'WESTGARD_REJECT',
+        summary: 'HbA1c systematic shift CAPA',
+        projectKey: 'LAB',
+        actorAccountId: 'acc-judge',
+        authMode: 'asUser',
+      });
+      expect(capaOut.jiraIssueCreated).toBe(true);
+      expect(capaOut.capa.jiraIssueKey).toMatch(/^LAB-\d+$/);
+      expect(jiraCalls.some((c) => c.authMode === 'asUser')).toBe(true);
+      expect(jiraCalls.some((c) => c.authMode === 'asApp' && c.path === '/rest/api/3/issue' && c.method === 'POST')).toBe(true);
     });
 
     it('detects HTTP 200 GraphQL errors and falls back automatically to Jira JQL owners', async () => {
@@ -433,6 +489,7 @@ describe('Sprint Services: Evidence Pack, Confluence, TWG Fallback, Rovo Router 
       expect(run10.verdict).toBe('REJECT');
       expect(run10.assay.lockStatus).toBe('OUT_OF_CONTROL');
       expect(run10.createdCapa).not.toBeNull();
+      expect(run10.jiraIssueCreated).toBe(true);
       expect(run10.contributingClues.join(' ')).toContain('+5.86%');
 
       const capaKey = run10.createdCapa!.jiraIssueKey;

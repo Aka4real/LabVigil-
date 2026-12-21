@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { getTeamOwnership } from '../api';
-import { ClipboardCheckIcon, UsersIcon } from '../components/Icons';
+import { getTeamOwnership, openJiraIssue } from '../api';
+import { ClipboardCheckIcon, ExternalLinkIcon, UsersIcon } from '../components/Icons';
 import { RovoLaunchButton } from '../components/RovoLaunchButton';
 import { StatusBadge } from '../components/StatusBadge';
 import type {
@@ -16,6 +16,7 @@ import { CapaPanelView } from './CapaPanelView';
 interface CapaHubViewProps {
   snapshot: FullComplianceSnapshot;
   projectKey?: string | null;
+  siteUrl?: string | null;
   focusedCapaKey?: string | null;
   onSelectCapaKey: (key: string) => void;
   onSnapshotChanged: () => Promise<void>;
@@ -24,6 +25,7 @@ interface CapaHubViewProps {
 export function CapaHubView({
   snapshot,
   projectKey,
+  siteUrl,
   focusedCapaKey,
   onSelectCapaKey,
   onSnapshotChanged,
@@ -126,6 +128,9 @@ export function CapaHubView({
           </div>
           <div className="lv-metric-note">
             Project {ownership?.projectKey ?? projectKey ?? 'Auto-detected'}
+            {(ownership?.spaceWorkItems?.length ?? 0) > 0
+              ? ` • ${ownership!.spaceWorkItems!.length} TWG work items`
+              : ''}
           </div>
         </div>
       </section>
@@ -198,7 +203,22 @@ export function CapaHubView({
                     style={{ cursor: 'pointer' }}
                   >
                     <td className="lv-mono" style={{ fontWeight: 750 }}>
-                      {c.jiraIssueKey}
+                      <div className="lv-actions-row" style={{ gap: '8px', flexWrap: 'nowrap' }}>
+                        <span>{c.jiraIssueKey}</span>
+                        <button
+                          type="button"
+                          className="lv-btn lv-btn-sm"
+                          style={{ padding: '2px 7px', minHeight: '24px', fontSize: '11px' }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void openJiraIssue(c.jiraIssueKey, siteUrl);
+                          }}
+                          title={`Open ${c.jiraIssueKey} in Jira`}
+                        >
+                          <ExternalLinkIcon size={12} />
+                          <span>Open</span>
+                        </button>
+                      </div>
                     </td>
                     <td className="lv-mono" style={{ fontWeight: 650 }}>
                       {c.assayId
@@ -268,6 +288,11 @@ export function CapaHubView({
                         .join(', ')}`
                     : 'Assigned to Laboratory QA Lead'}
               </span>
+              {(ownership.spaceWorkItems?.length ?? 0) > 0 && (
+                <span className="lv-meta-tag lv-mono">
+                  {ownership.spaceWorkItems!.length} TWG Space Items
+                </span>
+              )}
             </div>
             {ownership.fallbackReason && (
               <span style={{ color: 'var(--lv-text-muted)', fontSize: '11.5px' }}>
@@ -282,6 +307,7 @@ export function CapaHubView({
       {selectedKey && (
         <CapaPanelView
           issueKey={selectedKey}
+          siteUrl={siteUrl}
           onDataChanged={onSnapshotChanged}
         />
       )}

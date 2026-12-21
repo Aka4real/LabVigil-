@@ -597,6 +597,12 @@ export interface TeamworkGraphTeam {
   profileUrl: string | null;
 }
 
+export interface TeamworkGraphWorkItem {
+  id: string;
+  title: string;
+  statusName: string | null;
+}
+
 export interface FallbackOwnerSummary {
   accountId: string;
   displayName: string;
@@ -609,6 +615,8 @@ export interface SpaceOwnershipResult {
   projectKey: string | null;
   spaceAri: string | null;
   teams: TeamworkGraphTeam[];
+  spaceWorkItems?: TeamworkGraphWorkItem[];
+  graphQueriesExecuted?: string[];
   fallbackOwners: FallbackOwnerSummary[];
   activeCapaIssueKeys: string[];
   fallbackReason: string | null;

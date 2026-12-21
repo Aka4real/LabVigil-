@@ -56,7 +56,9 @@ import {
   verifyCandidateReagentLotWorkflow,
 } from './services/qcWorkflow';
 import { handleRovoAction } from './services/rovoRouter';
+import { findDefaultProjectKey } from './services/jiraClient';
 import {
+  createSeedDemoCapaIssue,
   getSeedStatus,
   resetDemoData,
   seedDemoData,
@@ -72,6 +74,7 @@ export interface LabVigilAsyncJobBody extends Record<string, unknown> {
   projectKey?: string;
   actorAccountId?: string;
   createJiraIssue?: boolean;
+  preCreatedJiraIssue?: { issueKey: string; issueId: string };
 }
 
 const asyncQueue = new Queue<LabVigilAsyncJobBody>({ key: ASYNC_QUEUE_KEY });
@@ -161,15 +164,35 @@ resolver.define('triggerSeedDemo', async (req) => {
     createJiraIssue?: boolean;
   };
   const accountId = getActorAccountId(req as { context?: { accountId?: string } });
+  const resolvedProjectKey =
+    getContextProjectKey(req as never) ??
+    (await findDefaultProjectKey({ authMode: 'asUser' })) ??
+    (await findDefaultProjectKey({ authMode: 'asApp' })) ??
+    undefined;
+
+  let preCreatedJiraIssue: { issueKey: string; issueId: string } | undefined;
+  const shouldCreateJira = payload.createJiraIssue !== false;
+  if (shouldCreateJira) {
+    const existingSeed = payload.force ? null : await getSeedStatus();
+    if (!existingSeed?.seeded) {
+      const created =
+        (await createSeedDemoCapaIssue({ projectKey: resolvedProjectKey, authMode: 'asUser' })) ??
+        (await createSeedDemoCapaIssue({ projectKey: resolvedProjectKey, authMode: 'asApp' }));
+      if (created) {
+        preCreatedJiraIssue = created;
+      }
+    }
+  }
 
   const { jobId } = await asyncQueue.push({
     body: {
       type: 'SEED_DEMO_DATA',
       triggerSource: 'ui-resolver',
       force: Boolean(payload.force),
-      projectKey: getContextProjectKey(req as never),
+      projectKey: resolvedProjectKey,
       actorAccountId: accountId,
-      createJiraIssue: payload.createJiraIssue !== false,
+      createJiraIssue: shouldCreateJira,
+      preCreatedJiraIssue,
     },
   });
 
@@ -239,7 +262,7 @@ resolver.define('submitQcRun', async (req) => {
       correctiveNote: p.correctiveNote,
       projectKey: getContextProjectKey(req as never),
       actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
-      authMode: 'asApp',
+      authMode: 'asUser',
     });
     return {
       ok: result.errorCode === null,
@@ -353,6 +376,7 @@ resolver.define('importCsvIqc', async (req) => {
       csvText: String(p.csvText ?? ''),
       actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
       projectKey: getContextProjectKey(req as never),
+      authMode: 'asUser',
     });
     return {
       ok: res.imported,
@@ -398,6 +422,7 @@ resolver.define('quarantineReagentLot', async (req) => {
       reason: p.reason,
       projectKey: getContextProjectKey(req as never),
       actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+      authMode: 'asUser',
     });
     return { ok: true, ...res };
   } catch (error) {
@@ -542,6 +567,7 @@ resolver.define('recordPtEvent', async (req) => {
       attestationSigned: Boolean(p.attestationSigned),
       projectKey: getContextProjectKey(req as never),
       actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+      authMode: 'asUser',
     });
     return { ok: true, ...res };
   } catch (error) {
@@ -572,6 +598,7 @@ resolver.define('recordEnvReading', async (req) => {
       recordedCurrC: Number(p.recordedCurrC),
       projectKey: getContextProjectKey(req as never),
       actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+      authMode: 'asUser',
     });
     return { ok: true, ...res };
   } catch (error) {
@@ -921,11 +948,19 @@ export async function asyncWorkerHandler(
 
   if (body.type === 'SEED_DEMO_DATA') {
     try {
+      const preCreated =
+        body.preCreatedJiraIssue &&
+        typeof body.preCreatedJiraIssue === 'object' &&
+        typeof body.preCreatedJiraIssue.issueKey === 'string' &&
+        typeof body.preCreatedJiraIssue.issueId === 'string'
+          ? body.preCreatedJiraIssue
+          : undefined;
       const result = await seedDemoData({
         force: Boolean(body.force),
         projectKey: typeof body.projectKey === 'string' ? body.projectKey : undefined,
         actorAccountId: typeof body.actorAccountId === 'string' ? body.actorAccountId : undefined,
         createJiraIssue: body.createJiraIssue !== false,
+        preCreatedJiraIssue: preCreated,
       });
       return { ...result };
     } catch (error) {

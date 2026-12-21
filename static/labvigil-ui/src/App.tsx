@@ -227,7 +227,13 @@ export function App() {
   };
 
   if (context.moduleKey === 'labvigil-capa-panel') {
-    return <CapaPanelView issueKey={context.issueKey} compactPanel />;
+    return (
+      <CapaPanelView
+        issueKey={context.issueKey}
+        siteUrl={context.siteUrl}
+        compactPanel
+      />
+    );
   }
 
   const lockedAssays = snapshot
@@ -327,6 +333,12 @@ export function App() {
                           <strong>Version:</strong>{' '}
                           <span className="lv-mono">{seedStatus?.datasetVersion ?? '2026.12.v1'}</span>
                         </div>
+                        {(ownership?.projectKey ?? context.projectKey) && (
+                          <div>
+                            <strong>Jira Project:</strong>{' '}
+                            <span className="lv-mono">{ownership?.projectKey ?? context.projectKey}</span>
+                          </div>
+                        )}
                         {seedStatus?.seededAt && (
                           <div>
                             <strong>Loaded:</strong> {formatTimestamp(seedStatus.seededAt)}
@@ -754,6 +766,7 @@ export function App() {
               <CapaHubView
                 snapshot={snapshot}
                 projectKey={context.projectKey}
+                siteUrl={context.siteUrl}
                 focusedCapaKey={focusedCapaKey}
                 onSelectCapaKey={setFocusedCapaKey}
                 onSnapshotChanged={loadSnapshotOnly}

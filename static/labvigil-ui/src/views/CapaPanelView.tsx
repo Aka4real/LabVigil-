@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   adjudicateLookback,
   getCapaPanelData,
+  openJiraIssue,
   publishCapaToConfluence,
   ResolverInvokeError,
   updateCapaInvestigation,
@@ -36,6 +37,7 @@ import {
 
 interface CapaPanelViewProps {
   issueKey?: string | null;
+  siteUrl?: string | null;
   compactPanel?: boolean;
   onDataChanged?: () => Promise<void>;
 }
@@ -44,6 +46,7 @@ type LookbackFilter = 'ALL' | 'ACTION_NEEDED' | 'CLEARED';
 
 export function CapaPanelView({
   issueKey,
+  siteUrl,
   compactPanel = false,
   onDataChanged,
 }: CapaPanelViewProps) {
@@ -406,6 +409,17 @@ export function CapaPanelView({
               </select>
             )}
             <RovoLaunchButton compact prompt={rovoPrompt} label="Ask QA Director" />
+            {!compactPanel && (
+              <button
+                type="button"
+                id="lv-open-capa-in-jira-btn"
+                className="lv-btn lv-btn-sm"
+                onClick={() => void openJiraIssue(capa.jiraIssueKey, siteUrl)}
+              >
+                <ExternalLinkIcon size={13} />
+                <span>Open {capa.jiraIssueKey} in Jira</span>
+              </button>
+            )}
             <button
               type="button"
               className="lv-btn lv-btn-sm"
@@ -496,6 +510,19 @@ export function CapaPanelView({
               />
             </div>
           ))}
+        </div>
+
+        <div
+          className="lv-well"
+          style={{
+            marginTop: '12px',
+            fontSize: '12px',
+            color: 'var(--lv-text-secondary)',
+          }}
+        >
+          <strong>Native Jira Workflow Gate:</strong> Attach{' '}
+          <span className="lv-mono">&quot;LabVigil CLIA/ISO 15189 CAPA Release Gate&quot;</span>{' '}
+          as a workflow validator on your Jira project&apos;s Done transition (Project Settings → Workflows) to block premature ticket closure automatically.
         </div>
 
         {/* Contributing Clues Strip */}

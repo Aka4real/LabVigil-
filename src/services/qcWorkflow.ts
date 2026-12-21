@@ -171,7 +171,9 @@ export async function createLinkedCapaWorkflow(params: {
     'createLinkedCapaWorkflow',
   );
 
-  const authMode = params.authMode ?? 'asApp';
+  const requestedAuthMode = params.authMode ?? 'asApp';
+  const authModesToTry: JiraAuthMode[] =
+    requestedAuthMode === 'asUser' ? ['asUser', 'asApp'] : [requestedAuthMode];
   const isoClause =
     params.sourceType === 'LOT_DRIFT'
       ? 'ISO 15189:2022 Clauses 6.6 & 8.7'
@@ -193,10 +195,12 @@ export async function createLinkedCapaWorkflow(params: {
   let jiraIssueId = '';
   let jiraIssueCreated = false;
 
-  const targetProjectKey =
-    params.projectKey?.trim() || (await findDefaultProjectKey({ authMode }));
-
-  if (targetProjectKey) {
+  for (const mode of authModesToTry) {
+    const targetProjectKey =
+      params.projectKey?.trim() || (await findDefaultProjectKey({ authMode: mode }));
+    if (!targetProjectKey) {
+      continue;
+    }
     try {
       const created = await createCapaIssue(
         {
@@ -212,12 +216,17 @@ export async function createLinkedCapaWorkflow(params: {
               : undefined,
           contributingClues: params.contributingClues,
         },
-        { authMode },
+        { authMode: mode },
       );
       jiraIssueKey = created.issueKey;
       jiraIssueId = created.issueId;
       jiraIssueCreated = true;
-    } catch {
+      break;
+    } catch (error) {
+      console.warn(
+        `[LabVigil][CAPA] Jira issue creation failed via ${mode}:`,
+        error instanceof Error ? error.message : String(error),
+      );
       jiraIssueCreated = false;
     }
   }
@@ -937,6 +946,7 @@ export async function importCsvIqcWorkflow(params: {
   csvText: string;
   actorAccountId: string;
   projectKey?: string;
+  authMode?: JiraAuthMode;
 }): Promise<{
   imported: boolean;
   errorCode: typeof PHI_GUARD_BLOCKED_CODE | 'CSV_VALIDATION_FAILED' | null;
@@ -997,6 +1007,7 @@ export async function importCsvIqcWorkflow(params: {
       reagentLotId: resolvedLots[i],
       actorAccountId: params.actorAccountId,
       projectKey: params.projectKey,
+      authMode: params.authMode,
     });
     results.push(res);
   }
@@ -1110,6 +1121,7 @@ export async function quarantineLotAndOpenCapaWorkflow(params: {
   reason?: string;
   projectKey?: string;
   actorAccountId: string;
+  authMode?: JiraAuthMode;
 }): Promise<{ lot: ReagentLotRecord; capa: CapaRecord; jiraIssueCreated: boolean }> {
   const allLots = await listAllReagentLots();
   const lot = allLots.find((l) => l.id === params.lotId);
@@ -1134,6 +1146,7 @@ export async function quarantineLotAndOpenCapaWorkflow(params: {
     contributingClues: [clue],
     projectKey: params.projectKey,
     actorAccountId: params.actorAccountId,
+    authMode: params.authMode,
   });
 
   return { lot: updatedLot, capa, jiraIssueCreated };
@@ -1374,6 +1387,7 @@ export async function recordPtEventWorkflow(params: {
   attestationSigned?: boolean;
   projectKey?: string;
   actorAccountId: string;
+  authMode?: JiraAuthMode;
 }): Promise<{
   event: PtEventRecord;
   streak: PtStreakEvaluation;
@@ -1412,6 +1426,7 @@ export async function recordPtEventWorkflow(params: {
       contributingClues: [streak.summary],
       projectKey: params.projectKey,
       actorAccountId: params.actorAccountId,
+      authMode: params.authMode,
     });
     createdCapa = capaRes.capa;
   }
@@ -1467,6 +1482,7 @@ export async function recordEnvReadingWorkflow(params: {
   durationMinutes?: number;
   projectKey?: string;
   actorAccountId: string;
+  authMode?: JiraAuthMode;
 }): Promise<{
   log: EnvSensorLogRecord;
   quarantinedCount: number;
@@ -1491,6 +1507,7 @@ export async function recordEnvReadingWorkflow(params: {
       contributingClues: [evalRes.summary],
       projectKey: params.projectKey,
       actorAccountId: params.actorAccountId,
+      authMode: params.authMode,
     });
     createdCapa = capaRes.capa;
   }

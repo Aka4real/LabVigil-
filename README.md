@@ -22,9 +22,8 @@ LabVigil/
 │   │   ├── clia2025Rulebook.ts# CMS-3355-F (29 new, 5 removed w/ 6-mo alt checks, 100% Blood Bank)
 │   │   ├── ep26Drift.ts       # CLSI EP26-Ed2 pairwise & compounded multi-lot drift + coag exemption
 │   │   ├── rcvLookback.ts     # 95% Symmetric & Asymmetric Log-Normal RCV + 42 CFR 493.1291(k)
-│   │   ├── competency.ts      # CLIA 6-element (5 for PPM), Year-1 cadences, QSO-25-10-CLIA & ISO Annex A
-│   │   ├── envMonitor.ts      # Cold-chain excursion evaluation & lot quarantine rules
-│   │   ├── capaGate.ts        # Deterministic 4-Point Jira CAPA Release Gate
+│   │   ├── competency.ts      # CLIA 6-element (5 for PPM), Year-1 cadences, QSO-25-10-CLIA, ISO Annex A & cold-chain
+│   │   ├── capaGate.ts        # Deterministic 5-Point Jira CAPA Release Gate
 │   │   └── auditChain.ts      # Canonical sorted-key JSON SHA-256 hash chain verifier
 │   ├── storage/
 │   │   ├── migrations.ts      # Idempotent 12-table Forge SQL schema setup
@@ -35,7 +34,7 @@ LabVigil/
 │   │   ├── jiraClient.ts      # Dynamic createmeta discovery + bulkfetch Jira Cloud REST v3 client
 │   │   ├── confluenceClient.ts# Confluence Cloud v2 Storage XHTML publisher with graceful fallback
 │   │   ├── evidencePack.ts    # Zero-PHI CAPA Evidence Pack generator (Markdown, XHTML, Canonical JSON)
-│   │   ├── twgClient.ts       # Atlassian Teamwork Graph project/team owner discovery
+│   │   ├── twgClient.ts       # Atlassian Teamwork Graph dual queries (teams + space work items) w/ Jira fallback
 │   │   └── rovoRouter.ts      # Rovo QA Director actions + MCP tool handlers
 │   └── index.ts               # Forge UI resolvers, workflow validator, lifecycle triggers, async worker
 ├── static/labvigil-ui/        # React + TypeScript Custom UI (bundled via Vite, zero external CDNs)
@@ -65,19 +64,37 @@ LabVigil/
    - Deterministically blocks SSNs, MRNs, full DOBs, phone numbers, emails, and patient names (`PHI_GUARD_BLOCKED`) across manual inputs, batch CSV IQC imports, RCV lookback accessions, and Rovo actions, while wrapping free-text notes in `{ untrustedDataOnly: true }`.
 
 5. **Jira Closed-Loop CAPA Release Gate (`jira:workflowValidator`)**
-   - Prevents transition to **Done** (`CAPA_GATE_BLOCKED`) unless all 4 gates pass:
-     1. Substantive Root Cause Analysis (`>= 20` chars, explicitly rejects bare `"clerical error"` / `"user error"`).
+   - Prevents transition to **Done** (`CAPA_GATE_BLOCKED`) unless all 5 checks pass:
+     1. Substantive Root Cause Analysis & Corrective Action (`>= 12` chars via `MIN_SUBSTANTIVE_LENGTH = 12`, explicitly rejects bare `"clerical error"` / `"user error"`).
      2. Verified Passing Recovery / Repeat QC linked to the failure.
      3. Patient-Impact Lookback Adjudication (`95%` Symmetric or Asymmetric Log-Normal RCV + clinician notification when exceeded per `42 CFR 493.1291(k)`).
      4. Supervisory Sign-Off timestamp & identity.
+     5. Zero-PHI Safe Harbor Perimeter verification across the CAPA payload.
+   - Interactive flows (`submitQcRun`, CSV import, lot quarantine, PT/Env escalation, demo seeding) resolve Jira projects and create real CAPA tickets via `api.asUser()` first, falling back cleanly to `api.asApp()` and synthetic keys only when Jira REST is unavailable.
 
 6. **CLIA 2025 Rulebook, POCT ISO 15189 Annex A, Cold-Chain & 6-Element Competency**
    - Encodes CMS-3355-F (`29` newly regulated analytes, `5` removed analytes w/ automatic 6-month alternative accuracy schedules, `100%` Immunohematology Unexpected Antibody Detection, tightened quantitative limits, rolling 3-event `2-of-3` PT escalation with auto-CAPA creation, and 2–10 year `42 CFR 493.1105` retention dates).
    - Evaluates cold-chain excursions (`FRIDGE-CHEM-02`) with automatic affected reagent lot quarantine + `TEMP_EXCURSION` CAPA creation.
    - Enforces `trainingPrecedesTesting`, Year-1 6-month & 12-month cadences from `firstTestingDate`, 6-element / 5-element (`PPM_PROVIDER`) competency grading, QSO-25-10-CLIA RN BSN glucometer & virtual observation rules, and ISO 15189:2022 Annex A POCT comparability.
 
-7. **Genesis-Chained SHA-256 Audit Ledger & Confluence Evidence Packs**
+7. **Rovo AI, Teamwork Graph & MCP Integration**
+   - Declares `app.rovo` discovery metadata (`tag: labvigil`), the **LabVigil QA Director** `rovo:agent`, two domain skills (`qc-capa-triage`, `clia-pt-audit`), and `rovo:mcp` read-only tools.
+   - Executes dual curated **Atlassian Teamwork Graph** queries (`atlassianTeamsBySpace` + `jiraSpaceWorkItems`) with `api.asUser()`, HTTP-200 GraphQL error detection, and automatic Jira REST + JQL fallback.
+
+8. **Genesis-Chained SHA-256 Audit Ledger & Confluence Evidence Packs**
    - Canonical sorted-key JSON SHA-256 hashing chained from `0000...0000` across every mutation, plus downloadable/publishable Evidence Packs in Markdown, Confluence Storage XHTML, and Canonical JSON.
+
+---
+
+## Judge Quickstart — 2-Minute End-to-End Verification
+
+1. **Install & Open:** Install LabVigil onto your Jira Cloud (+ optional Confluence Cloud) site via the Forge Distribution link, then open **Apps → LabVigil Quality Command**.
+2. **Seed Synthetic Cohort:** Click **Seed Demo Dataset** (or switch dataset in the top-right header) to load the zero-PHI clinical lab cohort asynchronously in Forge SQL and pre-create a real linked Jira CAPA ticket via your user context.
+3. **Trigger `2_2s` Lock & Recovery:** On **Overview & Daily QC**, select `HBA1C` (seeded at Run 9 `1_2s` warning) and submit Run 10 (`L1 = 6.24`, `L2 = 9.72`). Confirm `2_2s` rejection, `OUT_OF_CONTROL` anti-repeat lock (`BLOCKED_REPEAT` if you repeat immediately), and auto-created CAPA with the `+5.86%` EP26 drift clue. Log a corrective action and submit recovery Run 12 (`L1 = 6.02`, `L2 = 9.51`) to clear the lock.
+4. **Open Real Jira CAPA & Workflow Validator:** Switch to **CAPA & Lookback**, inspect the **Teamwork Graph** ownership/space work items footer (and toggle **Test Jira REST Fallback**), then click **Open** to launch the real Jira ticket. Optionally attach **"LabVigil CLIA/ISO 15189 CAPA Release Gate"** as a workflow validator on your project's **Done** transition (*Project Settings → Workflows*) to verify premature closure is blocked until all 5 checks pass.
+5. **Publish Confluence Evidence Pack:** Adjudicate `ACC-2026-0412`, save substantive RCA (`>= 12` chars) + sign-off, and click **Publish to Confluence** (falls back cleanly to downloadable Markdown / Storage XHTML / JSON if Confluence isn't licensed).
+6. **Rovo QA Director & MCP:** Click **Ask QA Director** (or open Rovo Chat) to run grounded read-only triage across QC locks, EP26 drift, CLIA 2025 PT streaks, and `rovo:mcp` tools.
+7. **SHA-256 Audit Verification:** Open **Audit & Evidence** and click **Verify Hash Chain** to confirm `CHAIN_INTACT` from genesis `0000...0000` across every mutation.
 
 ---
 

@@ -1,4 +1,4 @@
-import { invoke, rovo, view } from '@forge/bridge';
+import { invoke, NavigationTarget, router, rovo, view } from '@forge/bridge';
 import type {
   AuditChainVerificationResult,
   CapaEvidencePack,
@@ -417,3 +417,53 @@ export async function launchRovoDirector(prompt: string): Promise<{ opened: bool
     };
   }
 }
+
+export function isSyntheticCapaIssue(jiraIssueId?: string | null): boolean {
+  return !jiraIssueId || jiraIssueId.startsWith('synthetic-');
+}
+
+export async function openJiraIssue(
+  issueKey: string,
+  siteUrl?: string | null,
+): Promise<boolean> {
+  const safeKey = issueKey.trim();
+  if (!safeKey) {
+    return false;
+  }
+
+  try {
+    if (typeof router?.open === 'function') {
+      await router.open({ target: NavigationTarget.Issue, issueKey: safeKey });
+      return true;
+    }
+  } catch {
+    // Fall through to relative Jira browse route
+  }
+
+  const browsePath = `/browse/${encodeURIComponent(safeKey)}`;
+  try {
+    if (typeof router?.open === 'function') {
+      await router.open(browsePath);
+      return true;
+    }
+  } catch {
+    // Fall through to direct window.open if siteUrl is available
+  }
+
+  const globalOpen = (
+    globalThis as {
+      open?: (url?: string, target?: string, features?: string) => unknown;
+    }
+  ).open;
+  if (siteUrl && typeof globalOpen === 'function') {
+    globalOpen(
+      `${siteUrl.replace(/\/$/, '')}${browsePath}`,
+      '_blank',
+      'noopener,noreferrer',
+    );
+    return true;
+  }
+
+  return false;
+}
+

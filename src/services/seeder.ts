@@ -58,7 +58,7 @@ import {
   StaffCompetencyRecord,
   truncateAllTables,
 } from '../storage/repo';
-import { createCapaIssue, findDefaultProjectKey } from './jiraClient';
+import { createCapaIssue, findDefaultProjectKey, JiraAuthMode } from './jiraClient';
 
 export const SEED_STATUS_KEY = 'seed:status';
 export const SEED_LOCK_KEY = 'seed:lock';
@@ -112,11 +112,17 @@ function deterministicUuid(prefixHex: string, index: number): string {
   return `${prefixHex}-0000-4000-8000-${padded}`;
 }
 
+export interface PreCreatedJiraIssue {
+  readonly issueKey: string;
+  readonly issueId: string;
+}
+
 export interface SeedDemoOptions {
   readonly force?: boolean;
   readonly projectKey?: string;
   readonly actorAccountId?: string;
   readonly createJiraIssue?: boolean;
+  readonly preCreatedJiraIssue?: PreCreatedJiraIssue;
 }
 
 export interface SeedStatusRecord {
@@ -1501,6 +1507,54 @@ async function releaseSeedLock(): Promise<void> {
 }
 
 /**
+ * Attempts to create the flagship linked Jira CAPA issue for the demo cohort.
+ * Call interactively with `authMode: 'asUser'` from UI resolvers so private or
+ * team-managed Jira projects owned by the signed-in user are accessible.
+ */
+export async function createSeedDemoCapaIssue(options: {
+  projectKey?: string;
+  authMode?: JiraAuthMode;
+} = {}): Promise<PreCreatedJiraIssue | null> {
+  const authMode = options.authMode ?? 'asApp';
+  const targetProjectKey =
+    options.projectKey?.trim() || (await findDefaultProjectKey({ authMode }));
+  if (!targetProjectKey) {
+    return null;
+  }
+  try {
+    const created = await createCapaIssue(
+      {
+        projectKey: targetProjectKey,
+        assayCode: 'HBA1C',
+        sourceType: 'LOT_DRIFT',
+        summary:
+          '[LabVigil CAPA] HbA1c LOT-HBA1C-04 Cumulative EP26 Drift (+5.86%) & Run 9 Warning Review',
+        isoClause: 'ISO 15189:2022 Clauses 6.6 & 8.7',
+        cliaCitation: '42 CFR 493.1282 & 42 CFR 493.1291(k)',
+        bracketSummary:
+          '18 de-identified bracketed accessions (ACC-2026-0401..ACC-2026-0418); ACC-2026-0412 exceeds HbA1c 95% RCV (-7.35% vs ±6.41%).',
+        contributingClues: [
+          'LOT-HBA1C-04 passed pairwise CLSI EP26 (+1.85% <= ±2.40% RL) but compounded to +5.86% cumulative drift vs Baseline Lot #1 (> ±4.00% CD).',
+          'HbA1c Run 9 logged 1_2s warning (L1 = 6.22%, +2.20 SD; L2 = 9.69%, +1.19 SD) following transition onto LOT-HBA1C-04.',
+        ],
+        labels: ['ep26-cumulative-drift', 'clia-2025'],
+      },
+      { authMode },
+    );
+    return {
+      issueKey: created.issueKey,
+      issueId: created.issueId,
+    };
+  } catch (error) {
+    console.warn(
+      `[LabVigil][Seeder] Jira CAPA issue creation unavailable via ${authMode}:`,
+      error instanceof Error ? error.message : String(error),
+    );
+    return null;
+  }
+}
+
+/**
  * Idempotent synthetic demo seeder intended for execution inside `async-worker-fn`
  * (`@forge/events` v2+ `event.body`). Completes in ~12 batch SQL statements (< 10 seconds).
  */
@@ -1558,44 +1612,28 @@ export async function seedDemoData(options: SeedDemoOptions = {}): Promise<SeedD
     // 1. Clean any prior demo/partial state before batch inserting
     await truncateAllTables();
 
-    // 2. Optionally create a real linked Jira CAPA issue using dynamic createmeta discovery
+    // 2. Reuse pre-created interactive Jira CAPA if supplied, otherwise try asApp discovery
     let jiraIssueKey = 'LAB-1';
     let jiraIssueId = '10001';
     let jiraIssueCreated = false;
 
-    if (options.createJiraIssue !== false) {
-      const targetProjectKey =
-        options.projectKey?.trim() || (await findDefaultProjectKey({ authMode: 'asApp' }));
-      if (targetProjectKey) {
-        try {
-          const created = await createCapaIssue(
-            {
-              projectKey: targetProjectKey,
-              assayCode: 'HBA1C',
-              sourceType: 'LOT_DRIFT',
-              summary:
-                '[LabVigil CAPA] HbA1c LOT-HBA1C-04 Cumulative EP26 Drift (+5.86%) & Run 9 Warning Review',
-              isoClause: 'ISO 15189:2022 Clauses 6.6 & 8.7',
-              cliaCitation: '42 CFR 493.1282 & 42 CFR 493.1291(k)',
-              bracketSummary:
-                '18 de-identified bracketed accessions (ACC-2026-0401..ACC-2026-0418); ACC-2026-0412 exceeds HbA1c 95% RCV (-7.35% vs ±6.41%).',
-              contributingClues: [
-                'LOT-HBA1C-04 passed pairwise CLSI EP26 (+1.85% <= ±2.40% RL) but compounded to +5.86% cumulative drift vs Baseline Lot #1 (> ±4.00% CD).',
-                'HbA1c Run 9 logged 1_2s warning (L1 = 6.22%, +2.20 SD; L2 = 9.69%, +1.19 SD) following transition onto LOT-HBA1C-04.',
-              ],
-              labels: ['ep26-cumulative-drift', 'clia-2025'],
-            },
-            { authMode: 'asApp' },
-          );
-          jiraIssueKey = created.issueKey;
-          jiraIssueId = created.issueId;
-          jiraIssueCreated = true;
-        } catch (error) {
-          console.warn(
-            '[LabVigil][Seeder] Jira CAPA issue creation unavailable; continuing with synthetic key LAB-1:',
-            error instanceof Error ? error.message : String(error),
-          );
-        }
+    if (options.preCreatedJiraIssue?.issueKey && options.preCreatedJiraIssue?.issueId) {
+      jiraIssueKey = options.preCreatedJiraIssue.issueKey;
+      jiraIssueId = options.preCreatedJiraIssue.issueId;
+      jiraIssueCreated = true;
+    } else if (options.createJiraIssue !== false) {
+      const created = await createSeedDemoCapaIssue({
+        projectKey: options.projectKey,
+        authMode: 'asApp',
+      });
+      if (created) {
+        jiraIssueKey = created.issueKey;
+        jiraIssueId = created.issueId;
+        jiraIssueCreated = true;
+      } else {
+        console.warn(
+          '[LabVigil][Seeder] Continuing with synthetic key LAB-1 because Jira CAPA creation was unavailable.',
+        );
       }
     }
 

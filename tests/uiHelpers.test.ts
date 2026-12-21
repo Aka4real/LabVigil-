@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { invoke as invokeMock, rovo, view } from './__mocks__/forgeBridge';
+import {
+  invoke as invokeMock,
+  NavigationTarget,
+  router,
+  rovo,
+  view,
+} from './__mocks__/forgeBridge';
 
+const routerOpenMock = router.open;
 const rovoIsEnabledMock = rovo.isEnabled;
 const rovoOpenMock = rovo.open;
 const viewGetContextMock = view.getContext;
@@ -10,7 +17,9 @@ import {
   getForgeContext,
   getSeedStatus,
   importCsvIqc,
+  isSyntheticCapaIssue,
   launchRovoDirector,
+  openJiraIssue,
   recordStaffCompetency,
   ResolverInvokeError,
   submitQcRun,
@@ -22,6 +31,7 @@ import {
 describe('Custom UI Bridge & Helper Utilities (static/labvigil-ui/src/api.ts)', () => {
   beforeEach(() => {
     invokeMock.mockReset();
+    routerOpenMock.mockReset();
     rovoIsEnabledMock.mockReset();
     rovoOpenMock.mockReset();
     viewGetContextMock.mockReset();
@@ -242,6 +252,27 @@ describe('Custom UI Bridge & Helper Utilities (static/labvigil-ui/src/api.ts)', 
       rovoOpenMock.mockResolvedValueOnce(undefined);
       const rovoRes = await launchRovoDirector('Inspect HBA1C lock');
       expect(rovoRes).toEqual({ opened: true });
+    });
+
+    it('opens Jira issues with NavigationTarget.Issue, falls back to /browse route, and flags synthetic IDs', async () => {
+      routerOpenMock.mockResolvedValueOnce(undefined);
+      const opened = await openJiraIssue('LAB-42', 'https://demo.atlassian.net');
+      expect(opened).toBe(true);
+      expect(routerOpenMock).toHaveBeenCalledWith({
+        target: NavigationTarget.Issue,
+        issueKey: 'LAB-42',
+      });
+
+      routerOpenMock
+        .mockRejectedValueOnce(new Error('Target unsupported'))
+        .mockResolvedValueOnce(undefined);
+      const fallbackOpened = await openJiraIssue('LAB-43', 'https://demo.atlassian.net');
+      expect(fallbackOpened).toBe(true);
+      expect(routerOpenMock).toHaveBeenLastCalledWith('/browse/LAB-43');
+
+      expect(isSyntheticCapaIssue(undefined)).toBe(true);
+      expect(isSyntheticCapaIssue('synthetic-LAB-1')).toBe(true);
+      expect(isSyntheticCapaIssue('10042')).toBe(false);
     });
   });
 });

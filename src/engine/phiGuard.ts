@@ -167,13 +167,13 @@ export const HIPAA_SAFE_HARBOR_RULES: readonly SafeHarborDetectorRule[] = [
     pattern: /\bhttps?:\/\/[^\s<>'"]+/gi,
   },
 
-  // 15. Internet Protocol (IP) address numbers (IPv4 and IPv6 — excludes ISO HH:MM:SS timestamps and ISO Clause 7.3.7.2)
+  // 15. Internet Protocol (IP) address numbers (IPv4 and IPv6 — excludes ISO HH:MM:SS timestamps and ISO Clause(s) 7.3.7.2)
   {
     id: 'SH_15_IPV4',
     category: 'IP_ADDRESS',
     citation: '45 CFR 164.514(b)(2)(i)(O) — IP addresses',
     pattern:
-      /(?<!(?:[Cc]lause|[Ss]ection|[Ss]ubclause|[Pp]aragraph|§)\s+)\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g,
+      /(?<!(?:[Cc]lauses?|[Ss]ections?|[Ss]ubclauses?|[Pp]aragraphs?|§§?)\s+)\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g,
   },
   {
     id: 'SH_15_IPV6',
