@@ -1170,6 +1170,157 @@ resolver.define('confirmBulkCsvImport', async (req) => {
   }
 });
 
+// ============================================================================
+// M3: Batch Inventory, Append-Only Stock Ledger, Patient Tally & Limit Wizard
+// ============================================================================
+
+async function importInventory() {
+  return import('./services/inventoryService');
+}
+
+resolver.define('listInventoryOverview', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const inv = await importInventory();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const [products, lots] = await Promise.all([
+      inv.listInventoryProducts(p.labId, actor),
+      inv.listInventoryLotsWithBalances(p.labId, actor),
+    ]);
+    return { ok: true, products, lots };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('createInventoryProduct', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const inv = await importInventory();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof inv.createInventoryProduct>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const product = await inv.createInventoryProduct({ ...p, actor });
+    return { ok: true, product };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('receiveInventoryLot', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const inv = await importInventory();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof inv.receiveLot>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const lot = await inv.receiveLot({ ...p, actor });
+    return { ok: true, lot };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('releaseInventoryLot', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const inv = await importInventory();
+    const p = (req?.payload ?? {}) as { labId: string; lotId: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await inv.releaseLot({ labId: p.labId, actor, lotId: p.lotId });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('quarantineInventoryLot', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const inv = await importInventory();
+    const p = (req?.payload ?? {}) as { labId: string; lotId: string; reason: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    await inv.quarantineInventoryLot({ labId: p.labId, actor, lotId: p.lotId, reason: p.reason });
+    return { ok: true };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('logPatientTestTally', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const inv = await importInventory();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof inv.logPatientTestTally>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await inv.logPatientTestTally({
+      ...p,
+      patientTestCount: Number(p.patientTestCount),
+      actor,
+    });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('previewEstablishedLimits', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const inv = await importInventory();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof inv.proposeAndPreviewControlLimits>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const result = await inv.proposeAndPreviewControlLimits({ ...p, actor });
+    return { ok: true, result };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('approveEstablishedLimit', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const inv = await importInventory();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof inv.approveEstablishedControlLimit>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await inv.approveEstablishedControlLimit({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**

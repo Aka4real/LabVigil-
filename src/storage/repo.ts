@@ -59,6 +59,11 @@ export const ALLOWED_TABLES = [
   'test_panels',
   'panel_analytes',
   'assay_control_assignments',
+  'inventory_products',
+  'product_assays',
+  'inventory_lots',
+  'stock_ledger',
+  'stock_alerts',
 ] as const;
 
 export type LabVigilTableName = (typeof ALLOWED_TABLES)[number];

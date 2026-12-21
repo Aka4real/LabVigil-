@@ -550,6 +550,107 @@ export const CREATE_ASSAY_CONTROL_ASSIGNMENTS_TABLE = `CREATE TABLE IF NOT EXIST
   INDEX idx_aca_assay_lvl (lab_id, assay_id, level_no)
 )`;
 
+export const CREATE_INVENTORY_PRODUCTS_TABLE = `CREATE TABLE IF NOT EXISTS inventory_products (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  category VARCHAR(24) NOT NULL,
+  name VARCHAR(120) NOT NULL,
+  manufacturer VARCHAR(96) DEFAULT NULL,
+  catalog_no VARCHAR(64) DEFAULT NULL,
+  compatible_instrument_ids_json TEXT,
+  storage_conditions VARCHAR(96) DEFAULT NULL,
+  storage_unit_id VARCHAR(36) DEFAULT NULL,
+  units_per_pack DECIMAL(12,2) NOT NULL DEFAULT 1,
+  unit_label VARCHAR(24) NOT NULL DEFAULT 'tests',
+  open_stability_days INT DEFAULT 28,
+  low_stock_threshold_units DECIMAL(12,2) DEFAULT NULL,
+  alert_pct_1 DECIMAL(5,2) NOT NULL DEFAULT 25,
+  alert_pct_2 DECIMAL(5,2) NOT NULL DEFAULT 10,
+  alert_days INT NOT NULL DEFAULT 7,
+  default_supplier VARCHAR(96) DEFAULT NULL,
+  default_reorder_packs INT DEFAULT 2,
+  default_unit_cost DECIMAL(12,2) DEFAULT NULL,
+  currency VARCHAR(8) DEFAULT 'USD',
+  status VARCHAR(24) NOT NULL DEFAULT 'active',
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_lab_product_cat (lab_id, catalog_no)
+)`;
+
+export const CREATE_PRODUCT_ASSAYS_TABLE = `CREATE TABLE IF NOT EXISTS product_assays (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  product_id VARCHAR(36) NOT NULL,
+  assay_id VARCHAR(36) NOT NULL,
+  units_per_qc_level DECIMAL(10,3) NOT NULL DEFAULT 1,
+  units_per_calibration DECIMAL(10,3) NOT NULL DEFAULT 1,
+  UNIQUE KEY uq_product_assay (product_id, assay_id)
+)`;
+
+export const CREATE_INVENTORY_LOTS_TABLE = `CREATE TABLE IF NOT EXISTS inventory_lots (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  product_id VARCHAR(36) NOT NULL,
+  lot_type VARCHAR(24) NOT NULL,
+  lot_number VARCHAR(64) NOT NULL,
+  supplier VARCHAR(96) DEFAULT NULL,
+  received_at DATETIME NOT NULL,
+  received_by VARCHAR(128) NOT NULL,
+  packs_received DECIMAL(10,2) NOT NULL DEFAULT 1,
+  total_units DECIMAL(12,2) NOT NULL,
+  expiry_date DATE NOT NULL,
+  opened_at DATETIME DEFAULT NULL,
+  onboard_at DATETIME DEFAULT NULL,
+  open_stability_days INT DEFAULT 28,
+  open_expiry DATE DEFAULT NULL,
+  storage_location VARCHAR(96) DEFAULT NULL,
+  storage_unit_id VARCHAR(36) DEFAULT NULL,
+  assigned_instrument_id VARCHAR(36) DEFAULT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'quarantine',
+  released_by VARCHAR(128) DEFAULT NULL,
+  released_at DATETIME DEFAULT NULL,
+  attachments_json TEXT,
+  version INT NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_lab_prod_lot (lab_id, product_id, lot_number),
+  INDEX idx_inv_lot_status (lab_id, status, expiry_date)
+)`;
+
+export const CREATE_STOCK_LEDGER_TABLE = `CREATE TABLE IF NOT EXISTS stock_ledger (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  lot_id VARCHAR(36) NOT NULL,
+  at DATETIME NOT NULL,
+  kind VARCHAR(24) NOT NULL,
+  delta_units DECIMAL(12,3) NOT NULL,
+  ref_type VARCHAR(32) NOT NULL,
+  ref_id VARCHAR(64) NOT NULL,
+  actor_account_id VARCHAR(128) NOT NULL,
+  reason VARCHAR(255) DEFAULT NULL,
+  note TEXT,
+  created_at DATETIME NOT NULL,
+  UNIQUE KEY uq_stock_ledger_idem (lab_id, lot_id, ref_type, ref_id),
+  INDEX idx_stock_ledger_lot (lab_id, lot_id, at)
+)`;
+
+export const CREATE_STOCK_ALERTS_TABLE = `CREATE TABLE IF NOT EXISTS stock_alerts (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  lot_id VARCHAR(36) NOT NULL,
+  alert_type VARCHAR(40) NOT NULL,
+  severity VARCHAR(16) NOT NULL,
+  threshold_key VARCHAR(64) NOT NULL,
+  message VARCHAR(255) NOT NULL,
+  acknowledged_by VARCHAR(128) DEFAULT NULL,
+  acknowledged_at DATETIME DEFAULT NULL,
+  escalation_count INT NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  UNIQUE KEY uq_stock_alert_key (lab_id, lot_id, threshold_key)
+)`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -601,6 +702,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v015b_test_panels', table: 'test_panels', ddl: CREATE_TEST_PANELS_TABLE },
   { name: 'v015c_panel_analytes', table: 'panel_analytes', ddl: CREATE_PANEL_ANALYTES_TABLE },
   { name: 'v015d_assay_control_assignments', table: 'assay_control_assignments', ddl: CREATE_ASSAY_CONTROL_ASSIGNMENTS_TABLE },
+  // M3: Batch Inventory, Ledger & Alerts
+  { name: 'v017a_inventory_products', table: 'inventory_products', ddl: CREATE_INVENTORY_PRODUCTS_TABLE },
+  { name: 'v017b_product_assays', table: 'product_assays', ddl: CREATE_PRODUCT_ASSAYS_TABLE },
+  { name: 'v017c_inventory_lots', table: 'inventory_lots', ddl: CREATE_INVENTORY_LOTS_TABLE },
+  { name: 'v018a_stock_ledger', table: 'stock_ledger', ddl: CREATE_STOCK_LEDGER_TABLE },
+  { name: 'v018b_stock_alerts', table: 'stock_alerts', ddl: CREATE_STOCK_ALERTS_TABLE },
 ] as const;
 
 export interface SchemaReadyMarker {

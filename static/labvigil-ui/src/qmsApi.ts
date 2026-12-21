@@ -132,4 +132,13 @@ export const qmsApi = {
   getBulkCsvTemplate: (entity: string) => callQms<{ ok: true; filename: string; content: string }>('getBulkCsvTemplate', { entity }),
   previewBulkCsvImport: (entity: string, csvText: string) => callQms<{ ok: true; preview: { totalRows: number; validRows: Record<string, string>[]; errors: Array<{ line: number; column: string; reason: string }>; phiBlocked: boolean } }>('previewBulkCsvImport', { entity, csvText }),
   confirmBulkCsvImport: (labId: string, entity: string, csvText: string) => callQms<{ ok: true; importedCount: number; rejectedCount: number; phiBlocked: boolean }>('confirmBulkCsvImport', { labId, entity, csvText }),
+  // M3
+  listInventoryOverview: (labId: string) => callQms<{ ok: true; products: Record<string, unknown>[]; lots: Array<{ id: string; productId: string; lotType: string; lotNumber: string; totalUnits: number; remainingUnits: number; expiryDate: string; openExpiry: string | null; status: string; qcRunsRemaining: number; dailyBurnRate: number; estimatedDaysRemaining: number | null; isEstimate: true; alerts: Array<{ alertType: string; severity: string; message: string }> }> }>('listInventoryOverview', { labId }),
+  createInventoryProduct: (payload: Record<string, unknown>) => callQms<{ ok: true; product: Record<string, unknown> }>('createInventoryProduct', payload),
+  receiveInventoryLot: (payload: Record<string, unknown>) => callQms<{ ok: true; lot: { id: string; totalUnits: number; status: string } }>('receiveInventoryLot', payload),
+  releaseInventoryLot: (labId: string, lotId: string) => callQms<{ ok: true; status: string }>('releaseInventoryLot', { labId, lotId }),
+  quarantineInventoryLot: (labId: string, lotId: string, reason: string) => callQms<{ ok: true }>('quarantineInventoryLot', { labId, lotId, reason }),
+  logPatientTestTally: (labId: string, lotId: string, patientTestCount: number, note?: string) => callQms<{ ok: true; remainingUnits: number }>('logPatientTestTally', { labId, lotId, patientTestCount, note }),
+  previewEstablishedLimits: (payload: Record<string, unknown>) => callQms<{ ok: true; result: { ready: boolean; reason: string | null; nIncluded: number; nExcluded: number; establishedMean: number | null; establishedSd: number | null; cvPct: number | null } }>('previewEstablishedLimits', payload),
+  approveEstablishedLimit: (payload: Record<string, unknown>) => callQms<{ ok: true; id: string }>('approveEstablishedLimit', payload),
 };

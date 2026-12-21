@@ -943,6 +943,117 @@ export async function confirmBulkCsvImport(params: {
       rows,
       { mode: 'INSERT_IGNORE' },
     );
+  } else if (params.entity === 'products') {
+    const rows = preview.validRows.map((r) => [
+      randomUUID(),
+      params.labId,
+      String(r.category ?? 'reagent').toLowerCase(),
+      String(r.name ?? ''),
+      String(r.manufacturer ?? ''),
+      String(r.catalog_no ?? '').toUpperCase(),
+      JSON.stringify([]),
+      null,
+      null,
+      Number(r.units_per_pack ?? 1),
+      String(r.unit_label ?? 'tests'),
+      Number(r.open_stability_days ?? 28),
+      null,
+      25,
+      10,
+      7,
+      null,
+      2,
+      null,
+      'USD',
+      'active',
+      nowSql,
+      params.actor.accountId,
+      nowSql,
+    ]);
+    await batchInsert(
+      'inventory_products',
+      [
+        'id', 'lab_id', 'category', 'name', 'manufacturer', 'catalog_no',
+        'compatible_instrument_ids_json', 'storage_conditions', 'storage_unit_id',
+        'units_per_pack', 'unit_label', 'open_stability_days', 'low_stock_threshold_units',
+        'alert_pct_1', 'alert_pct_2', 'alert_days', 'default_supplier',
+        'default_reorder_packs', 'default_unit_cost', 'currency', 'status',
+        'created_at', 'created_by', 'updated_at',
+      ],
+      rows,
+      { mode: 'INSERT_IGNORE' },
+    );
+  } else if (params.entity === 'lots') {
+    const lotRows = preview.validRows.map((r) => [
+      randomUUID(),
+      params.labId,
+      String(r.product_catalog_no ?? '').toUpperCase(),
+      'reagent',
+      String(r.lot_number ?? ''),
+      String(r.supplier ?? ''),
+      nowSql,
+      params.actor.accountId,
+      Number(r.packs_received ?? 1),
+      Number(r.packs_received ?? 1),
+      String(r.expiry_date ?? '2027-12-31'),
+      null,
+      null,
+      28,
+      null,
+      null,
+      null,
+      null,
+      'quarantine',
+      null,
+      null,
+      JSON.stringify([]),
+      1,
+      nowSql,
+      params.actor.accountId,
+      nowSql,
+    ]);
+    await batchInsert(
+      'inventory_lots',
+      [
+        'id', 'lab_id', 'product_id', 'lot_type', 'lot_number', 'supplier',
+        'received_at', 'received_by', 'packs_received', 'total_units', 'expiry_date',
+        'opened_at', 'onboard_at', 'open_stability_days', 'open_expiry',
+        'storage_location', 'storage_unit_id', 'assigned_instrument_id', 'status',
+        'released_by', 'released_at', 'attachments_json', 'version',
+        'created_at', 'created_by', 'updated_at',
+      ],
+      lotRows,
+      { mode: 'INSERT_IGNORE' },
+    );
+  } else if (params.entity === 'qc_targets') {
+    const tRows = preview.validRows.map((r) => [
+      randomUUID(),
+      String(r.control_lot_number ?? ''),
+      String(r.assay_code ?? '').toUpperCase(),
+      Number(r.level_no ?? 1),
+      Number(r.mean ?? 0),
+      Number(r.sd ?? 1),
+      'MFR_UNVERIFIED',
+      0,
+      nowSql,
+      null,
+      params.actor.accountId,
+      nowSql,
+      params.labId,
+      'provisional',
+      0,
+      'Imported provisional package-insert target via bulk CSV',
+    ]);
+    await batchInsert(
+      'qc_control_limit_versions',
+      [
+        'id', 'control_lot_id', 'assay_id', 'level_no', 'target_mean', 'target_sd',
+        'stats_source', 'baseline_n', 'effective_from', 'effective_to',
+        'approved_by', 'approved_at', 'lab_id', 'target_status', 'n_points', 'reason',
+      ],
+      tRows,
+      { mode: 'INSERT_IGNORE' },
+    );
   }
 
   await repo.audit({
