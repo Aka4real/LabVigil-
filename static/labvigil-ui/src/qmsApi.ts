@@ -299,4 +299,52 @@ export const qmsApi = {
     callQms<{ ok: boolean; status: string; message: string }>('submitPostEscalationQc', payload),
   resolveAndCloseTicket: (labId: string, ticketId: string, secondReviewerId?: string | null) =>
     callQms<{ ok: true; investigationResolved: true; qcAcceptable: boolean; assayClearedForRoutineUse: boolean; selfClosureWarning: boolean }>('resolveAndCloseTicket', { labId, ticketId, secondReviewerId }),
+  // M7
+  listWeeklyReviews: (labId: string) =>
+    callQms<{ ok: true; reviews: Array<Record<string, unknown>> }>('listWeeklyReviews', { labId }),
+  generateWeeklyReview: (labId: string, refDateIso?: string) =>
+    callQms<{ ok: true; review: Record<string, unknown> }>('generateWeeklyReview', { labId, refDateIso }),
+  recordSectionOpened: (labId: string, reviewId: string, instrumentId: string) =>
+    callQms<{ ok: true; openedInstrumentIds: string[] }>('recordSectionOpened', { labId, reviewId, instrumentId }),
+  signWeeklyReview: (payload: Record<string, unknown>) =>
+    callQms<{ ok: true; review: Record<string, unknown> }>('signWeeklyReview', payload),
+  returnWeeklyReview: (labId: string, reviewId: string, returnedTo: string, comment: string) =>
+    callQms<{ ok: true; review: Record<string, unknown> }>('returnWeeklyReview', { labId, reviewId, returnedTo, comment }),
+  amendWeeklyReview: (labId: string, reviewId: string, reason: string, payload: Record<string, unknown>) =>
+    callQms<{ ok: true; amendment: Record<string, unknown> }>('amendWeeklyReview', { labId, reviewId, reason, payload }),
+  getDirectorDashboard: (labId: string) =>
+    callQms<{
+      ok: true;
+      metrics: {
+        totalAssays: number;
+        totalRuns: number;
+        firstAttemptPassPct: number;
+        failureRatePct: number;
+        openTickets: number;
+        unackStockAlerts: number;
+        calibrationCompliancePct: number;
+        pendingWeeklyReviews: number;
+        signedWeeklyReviews: number;
+        rootCausePareto: Array<{ category: string; count: number }>;
+        atRiskAssays: Array<{ assayId: string; code: string; analyzerId: string; sigmaScore: number | null; lockStatus: string }>;
+      };
+    }>('getDirectorDashboard', { labId }),
+  getReportDataset: (labId: string, reportType: string, periodStart: string, periodEnd: string) =>
+    callQms<{
+      ok: true;
+      report: {
+        reportType: string;
+        title: string;
+        header: {
+          labName: string;
+          accreditationNo: string | null;
+          timezone: string;
+          periodStart: string;
+          periodEnd: string;
+          generatedAt: string;
+          signoffStatus: string;
+        };
+        rows: Array<Record<string, unknown>>;
+      };
+    }>('getReportDataset', { labId, reportType, periodStart, periodEnd }),
 };

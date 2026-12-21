@@ -72,6 +72,9 @@ export const ALLOWED_TABLES = [
   'ticket_comments',
   'ticket_events',
   'attachments',
+  'weekly_reviews',
+  'weekly_review_sections',
+  'weekly_review_amendments',
 ] as const;
 
 export type LabVigilTableName = (typeof ALLOWED_TABLES)[number];

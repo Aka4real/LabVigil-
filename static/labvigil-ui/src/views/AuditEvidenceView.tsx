@@ -31,9 +31,20 @@ import {
   type SemanticTone,
 } from '../utils/formatters';
 
+import { qmsApi } from '../qmsApi';
+import {
+  buildInspectionPackZipBlob,
+  formatReportAsCsv,
+  formatReportAsJson,
+  REPORT_CATALOG,
+  type ReportDatasetPayload,
+  type ReportTypeId,
+} from '../utils/reportExporter';
+
 interface AuditEvidenceViewProps {
   snapshot: FullComplianceSnapshot;
   onSnapshotChanged: () => Promise<void>;
+  labId?: string;
 }
 
 type AuditCategoryFilter = 'ALL' | 'QC' | 'LOT' | 'CAPA' | 'READINESS' | 'SYSTEM';
@@ -87,7 +98,10 @@ function truncateHash(hash: string | null | undefined, start = 10, end = 6): str
 export function AuditEvidenceView({
   snapshot,
   onSnapshotChanged,
+  labId = 'default-lab',
 }: AuditEvidenceViewProps) {
+  const [selectedReportType, setSelectedReportType] = useState<ReportTypeId>('daily_qc');
+  const [reportMsg, setReportMsg] = useState<string | null>(null);
   const [verification, setVerification] = useState<AuditChainVerificationResult>(
     snapshot.auditVerification,
   );
@@ -754,6 +768,115 @@ export function AuditEvidenceView({
             </table>
           </div>
         )}
+      </div>
+
+      {/* M7: 12 Downloadable Reports & Client-Side Inspection Pack (ZIP) */}
+      <div className="lv-card" style={{ marginTop: 16 }}>
+        <div className="lv-card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h3 className="lv-card-title">12 Downloadable Reports &amp; Inspection Pack (ZIP)</h3>
+            <p className="lv-card-subtitle">
+              Generated strictly inside the browser (zero external egress). Stamped with lab identity, period, timestamp, and sign-off status.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <select
+              aria-label="Select report type"
+              className="lv-input"
+              value={selectedReportType}
+              onChange={(e) => setSelectedReportType(e.target.value as ReportTypeId)}
+            >
+              {REPORT_CATALOG.map((r) => (
+                <option key={r.id} value={r.id}>{r.title}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="lv-btn lv-btn-secondary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setReportMsg(null);
+                setErrorMsg(null);
+                try {
+                  const end = new Date().toISOString().slice(0, 10);
+                  const start = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+                  const res = await qmsApi.getReportDataset(labId, selectedReportType, start, end);
+                  const csv = formatReportAsCsv(res.report as ReportDatasetPayload);
+                  triggerBrowserDownload(`labvigil-${selectedReportType}.csv`, csv, 'text/csv;charset=utf-8');
+                  setReportMsg(`Downloaded ${selectedReportType} CSV (${res.report.rows.length} rows).`);
+                } catch (e) {
+                  setErrorMsg(e instanceof Error ? e.message : 'Report export failed.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Export CSV
+            </button>
+            <button
+              type="button"
+              className="lv-btn lv-btn-secondary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setReportMsg(null);
+                setErrorMsg(null);
+                try {
+                  const end = new Date().toISOString().slice(0, 10);
+                  const start = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+                  const res = await qmsApi.getReportDataset(labId, selectedReportType, start, end);
+                  triggerBrowserDownload(`labvigil-${selectedReportType}.json`, formatReportAsJson(res.report as ReportDatasetPayload), 'application/json');
+                  setReportMsg(`Downloaded ${selectedReportType} JSON.`);
+                } catch (e) {
+                  setErrorMsg(e instanceof Error ? e.message : 'Report export failed.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Export JSON
+            </button>
+            <button
+              type="button"
+              className="lv-btn lv-btn-primary"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setReportMsg(null);
+                setErrorMsg(null);
+                try {
+                  const end = new Date().toISOString().slice(0, 10);
+                  const start = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+                  const reports: ReportDatasetPayload[] = [];
+                  for (const item of REPORT_CATALOG) {
+                    const res = await qmsApi.getReportDataset(labId, item.id, start, end);
+                    reports.push(res.report as ReportDatasetPayload);
+                  }
+                  const blob = buildInspectionPackZipBlob({
+                    header: reports[0]!.header,
+                    reports,
+                    auditProofJson: JSON.stringify(verification, null, 2),
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `labvigil-inspection-pack-${end}.zip`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setReportMsg('Downloaded Inspection Pack ZIP containing all 12 reports and SHA-256 audit proof.');
+                } catch (e) {
+                  setErrorMsg(e instanceof Error ? e.message : 'Inspection Pack export failed.');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Download Inspection Pack (ZIP)
+            </button>
+          </div>
+        </div>
+        {reportMsg && <div className="lv-alert lv-alert-success">{reportMsg}</div>}
       </div>
     </div>
   );

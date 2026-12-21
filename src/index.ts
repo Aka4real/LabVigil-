@@ -1617,6 +1617,149 @@ resolver.define('resolveAndCloseTicket', async (req) => {
   }
 });
 
+// ============================================================================
+// M7: Weekly Director Review, Sign-Off, Dashboard & 12 Reports
+// ============================================================================
+
+async function importWeeklyReview() {
+  return import('./services/weeklyReviewService');
+}
+
+resolver.define('listWeeklyReviews', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const wr = await importWeeklyReview();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const reviews = await wr.listWeeklyReviews(p.labId, actor);
+    return { ok: true, reviews };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('generateWeeklyReview', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const wr = await importWeeklyReview();
+    const p = (req?.payload ?? {}) as { labId: string; refDateIso?: string };
+    const review = await wr.generateWeeklyReviewPacket({
+      labId: p.labId,
+      actorAccountId: getActorAccountId(req as { context?: { accountId?: string } }),
+      refDateIso: p.refDateIso,
+    });
+    return { ok: true, review };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('recordSectionOpened', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const wr = await importWeeklyReview();
+    const p = (req?.payload ?? {}) as { labId: string; reviewId: string; instrumentId: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await wr.recordSectionOpened({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('signWeeklyReview', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const wr = await importWeeklyReview();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof wr.signWeeklyReview>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const review = await wr.signWeeklyReview({ ...p, actor });
+    return { ok: true, review };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('returnWeeklyReview', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const wr = await importWeeklyReview();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof wr.returnWeeklyReview>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const review = await wr.returnWeeklyReview({ ...p, actor });
+    return { ok: true, review };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('amendWeeklyReview', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const wr = await importWeeklyReview();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof wr.createWeeklyReviewAmendment>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const amendment = await wr.createWeeklyReviewAmendment({ ...p, actor });
+    return { ok: true, amendment };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('getDirectorDashboard', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const wr = await importWeeklyReview();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const metrics = await wr.getDirectorDashboardMetrics(p.labId, actor);
+    return { ok: true, metrics };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('getReportDataset', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const wr = await importWeeklyReview();
+    const p = (req?.payload ?? {}) as { labId: string; reportType: string; periodStart: string; periodEnd: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const report = await wr.getReportDataset({ ...p, actor });
+    return { ok: true, report };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**

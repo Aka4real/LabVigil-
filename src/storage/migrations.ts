@@ -813,6 +813,56 @@ export const CREATE_ATTACHMENTS_TABLE = `CREATE TABLE IF NOT EXISTS attachments 
   INDEX idx_attach_entity (lab_id, entity_type, entity_id)
 )`;
 
+export const CREATE_WEEKLY_REVIEWS_TABLE = `CREATE TABLE IF NOT EXISTS weekly_reviews (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  week_start DATE NOT NULL,
+  week_end DATE NOT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'pending_review',
+  due_at DATETIME NOT NULL,
+  instrument_ids_json TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  snapshot_hash VARCHAR(64) DEFAULT NULL,
+  signed_by VARCHAR(128) DEFAULT NULL,
+  signed_role VARCHAR(48) DEFAULT NULL,
+  signed_at DATETIME DEFAULT NULL,
+  second_signed_by VARCHAR(128) DEFAULT NULL,
+  second_signed_at DATETIME DEFAULT NULL,
+  meaning VARCHAR(255) DEFAULT NULL,
+  pin_verified TINYINT(1) NOT NULL DEFAULT 0,
+  comment TEXT,
+  exceptions_json TEXT,
+  returned_to VARCHAR(128) DEFAULT NULL,
+  version INT NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_weekly_review_lab_week (lab_id, week_start),
+  INDEX idx_wrev_lab_status (lab_id, status, due_at)
+)`;
+
+export const CREATE_WEEKLY_REVIEW_SECTIONS_TABLE = `CREATE TABLE IF NOT EXISTS weekly_review_sections (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  review_id VARCHAR(36) NOT NULL,
+  instrument_id VARCHAR(64) NOT NULL,
+  opened_by VARCHAR(128) NOT NULL,
+  opened_at DATETIME NOT NULL,
+  UNIQUE KEY uq_wrev_section_open (review_id, instrument_id, opened_by)
+)`;
+
+export const CREATE_WEEKLY_REVIEW_AMENDMENTS_TABLE = `CREATE TABLE IF NOT EXISTS weekly_review_amendments (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  review_id VARCHAR(36) NOT NULL,
+  reason TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  approved_by VARCHAR(128) NOT NULL,
+  approved_at DATETIME NOT NULL,
+  created_at DATETIME NOT NULL,
+  INDEX idx_wrev_amend_review (lab_id, review_id, created_at)
+)`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -881,6 +931,10 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v022b_ticket_comments', table: 'ticket_comments', ddl: CREATE_TICKET_COMMENTS_TABLE },
   { name: 'v022c_ticket_events', table: 'ticket_events', ddl: CREATE_TICKET_EVENTS_TABLE },
   { name: 'v022d_attachments', table: 'attachments', ddl: CREATE_ATTACHMENTS_TABLE },
+  // M7: Weekly Director Reviews, Section-Open Tracking & Amendments
+  { name: 'v023a_weekly_reviews', table: 'weekly_reviews', ddl: CREATE_WEEKLY_REVIEWS_TABLE },
+  { name: 'v023b_weekly_review_sections', table: 'weekly_review_sections', ddl: CREATE_WEEKLY_REVIEW_SECTIONS_TABLE },
+  { name: 'v023c_weekly_review_amendments', table: 'weekly_review_amendments', ddl: CREATE_WEEKLY_REVIEW_AMENDMENTS_TABLE },
 ] as const;
 
 export interface SchemaReadyMarker {
