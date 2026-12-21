@@ -462,4 +462,34 @@ describe('Lab Auth, Onboarding, Approval, Invite Links & PrecisionPath Demo Isol
     expect(rerun.wipedLegacyCohortA).toBe(false);
     expect(getTbl('labs').some((l) => l.id === realLab.session.labId)).toBe(true);
   });
+
+  it('recovers from a partially provisioned demo lab (labs + lab_departments without assays) without touching real labs', async () => {
+    const realLab = await registerNewLabAccount({
+      labName: 'Mercy Clinical Lab',
+      country: 'NG',
+      timezone: 'Africa/Lagos',
+      adminName: 'Dr. Grace Obi',
+      adminEmail: 'grace@mercy.lab',
+      adminPassword: 'RealLabPassword1!',
+    });
+
+    // Simulate a crashed prior run: labs row marked live + lab_departments exist, zero assays/runs/tickets
+    getTbl('labs').push({ id: DEMO_LAB_ID, name: DEMO_LAB_NAME, is_demo: 1, status: 'live' });
+    getTbl('lab_departments').push({ id: 'dept-b-chem', lab_id: DEMO_LAB_ID, code: 'CHEM_PATH', name: 'Chemical Pathology' });
+    getTbl('lab_departments').push({ id: 'dept-b-immuno', lab_id: DEMO_LAB_ID, code: 'IMMUNO', name: 'Immunoassay' });
+
+    const recovered = await provisionPrecisionPathDemoLab({ wipeLegacyCohortA: true });
+    expect(recovered.status).toBe('PROVISIONED');
+    expect(recovered.wipedLegacyCohortA).toBe(false);
+
+    // Demo lab now has assays, QC runs, tickets, and 15 staff
+    expect(getTbl('lab_assays').filter((r) => r.lab_id === DEMO_LAB_ID).length).toBeGreaterThan(0);
+    expect(getTbl('qc_runs').filter((r) => r.lab_id === DEMO_LAB_ID).length).toBeGreaterThan(100);
+    expect(getTbl('tickets').filter((r) => r.lab_id === DEMO_LAB_ID).length).toBeGreaterThan(0);
+    expect(getTbl('lab_memberships').filter((r) => r.lab_id === DEMO_LAB_ID)).toHaveLength(15);
+
+    // Real lab was completely untouched
+    expect(getTbl('labs').some((r) => r.id === realLab.session.labId)).toBe(true);
+    expect(getTbl('user_accounts').some((r) => r.email === 'grace@mercy.lab')).toBe(true);
+  });
 });
