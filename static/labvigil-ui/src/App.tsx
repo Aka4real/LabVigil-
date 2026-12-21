@@ -111,7 +111,6 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [seedBusy, setSeedBusy] = useState<string | null>(null);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerInfo, setBannerInfo] = useState<string | null>(null);
@@ -138,7 +137,6 @@ export function App() {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setWorkspaceMenuOpen(false);
-        setMobileMoreOpen(false);
         setConfirmReset(false);
       }
     };
@@ -289,7 +287,6 @@ export function App() {
   };
 
   const selectTab = (tab: MainTabKey) => {
-    setMobileMoreOpen(false);
     if (tab === 'lots') {
       setChartsSubTab('ep26');
       setActiveTab('overview');
@@ -518,10 +515,6 @@ export function App() {
   );
 
   const visibleNavItems = navItems.filter((n) => n.visible);
-  const mobilePrimaryIds: MainTabKey[] = ['today', 'overview', 'stock', 'tickets'];
-  const mobilePrimary = mobilePrimaryIds
-    .map((id) => visibleNavItems.find((n) => n.id === id))
-    .filter((x): x is NavItemDef => Boolean(x));
 
   const effectiveTab: MainTabKey =
     activeTab === 'lots' ? 'overview' : activeTab === 'capa' ? 'tickets' : activeTab;
@@ -529,8 +522,8 @@ export function App() {
   return (
     <div className="lv-app">
       <header className="lv-header-surface">
-        <div className="lv-header-inner" style={{ paddingBottom: 12 }}>
-          <div className="lv-topbar" style={{ paddingBottom: 0 }}>
+        <div className="lv-header-inner">
+          <div className="lv-topbar">
             <div className="lv-brand">
               <span className="lv-brand-mark">
                 <LabVigilMarkIcon size={32} />
@@ -590,7 +583,6 @@ export function App() {
 
                 {workspaceMenuOpen && (
                   <div className="lv-menu-popover" role="menu" aria-label="Workspace dataset actions">
-                    <div className="lv-menu-section-label">Practice Cohort Controls</div>
                     <div className="lv-menu-meta">
                       <div>
                         <strong>Active Cohort:</strong>{' '}
@@ -612,6 +604,24 @@ export function App() {
                         </div>
                       )}
                     </div>
+
+                    <div className="lv-menu-section-label">Onboarding &amp; Setup</div>
+                    <button
+                      type="button"
+                      className="lv-btn lv-btn-block lv-touch-target"
+                      role="menuitem"
+                      onClick={() => {
+                        setConfirmReset(false);
+                        setWorkspaceMenuOpen(false);
+                        setSetupSubTab('wizard');
+                        setActiveTab('setup');
+                      }}
+                    >
+                      <SlidersIcon size={14} />
+                      <span>10-Step Onboarding Wizard</span>
+                    </button>
+
+                    <div className="lv-menu-section-label">Practice Cohort Controls</div>
 
                     <button
                       type="button"
@@ -673,6 +683,34 @@ export function App() {
               </div>
             </div>
           </div>
+
+          <nav
+            className="lv-nav-tabs lv-mobile-top-nav lv-no-print"
+            aria-label="LabVigil modules"
+          >
+            {visibleNavItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                id={`lv-top-nav-${item.id}`}
+                title={item.label}
+                aria-label={item.label}
+                aria-current={effectiveTab === item.id ? 'page' : undefined}
+                className={`lv-nav-tab ${effectiveTab === item.id ? 'is-active' : ''}`}
+                onClick={() => selectTab(item.id)}
+              >
+                {renderIconForTab(item.id)}
+                <span>{item.shortLabel}</span>
+                {item.badge && (
+                  <span
+                    className={`lv-tab-count ${item.badgeTone ? `is-${item.badgeTone}` : ''}`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
         </div>
       </header>
 
@@ -709,7 +747,7 @@ export function App() {
           })}
         </aside>
 
-        <main className="lv-shell lv-shell-with-bottom-bar" style={{ maxWidth: '100%', width: '100%' }}>
+        <main className="lv-shell" style={{ maxWidth: '100%', width: '100%' }}>
           {bannerError && (
             <div className="lv-alert lv-alert-danger" style={{ marginBottom: '14px' }}>
               <div className="lv-actions-row" style={{ justifyContent: 'space-between' }}>
@@ -1036,47 +1074,6 @@ export function App() {
           </footer>
         </main>
       </div>
-
-      {/* Mobile bottom tab bar */}
-      <nav className="lv-bottom-bar lv-no-print" aria-label="Mobile quick navigation">
-        {mobilePrimary.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`lv-bottom-tab ${effectiveTab === item.id ? 'is-active' : ''}`}
-            onClick={() => selectTab(item.id)}
-          >
-            {renderIconForTab(item.id)}
-            <span>{item.shortLabel}</span>
-          </button>
-        ))}
-        <button
-          type="button"
-          className={`lv-bottom-tab ${mobileMoreOpen ? 'is-active' : ''}`}
-          aria-expanded={mobileMoreOpen}
-          onClick={() => setMobileMoreOpen((v) => !v)}
-        >
-          <DatabaseIcon size={15} />
-          <span>More</span>
-        </button>
-      </nav>
-
-      {mobileMoreOpen && (
-        <div className="lv-mobile-more-sheet lv-no-print" role="dialog" aria-label="More LabVigil modules">
-          {visibleNavItems
-            .filter((n) => !mobilePrimaryIds.includes(n.id))
-            .map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`lv-btn lv-touch-target ${effectiveTab === item.id ? 'lv-btn-primary' : ''}`}
-                onClick={() => selectTab(item.id)}
-              >
-                {item.shortLabel}
-              </button>
-            ))}
-        </div>
-      )}
     </div>
   );
 }
