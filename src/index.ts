@@ -1321,6 +1321,82 @@ resolver.define('approveEstablishedLimit', async (req) => {
   }
 });
 
+// ============================================================================
+// M4: Daily QC, Unified Retry-to-Lock, Void Governance & Chart History
+// ============================================================================
+
+async function importDailyQc() {
+  return import('./services/dailyQcService');
+}
+
+resolver.define('listTodayBenchBoard', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const dqc = await importDailyQc();
+    const p = (req?.payload ?? {}) as { labId: string; department?: string; instrumentId?: string; eventDate?: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await dqc.listTodayBenchBoard({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('submitDailyQcRun', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const dqc = await importDailyQc();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof dqc.submitDailyQcRun>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await dqc.submitDailyQcRun({ ...p, actor });
+    return { ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('voidQcValue', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const dqc = await importDailyQc();
+    const p = (req?.payload ?? {}) as { labId: string; qcValueId: string; voidReason: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await dqc.voidQcValue({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('listQcHistoryForChart', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const dqc = await importDailyQc();
+    const p = (req?.payload ?? {}) as { labId: string; assayId: string; limit?: number };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await dqc.listQcHistoryForChart({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**

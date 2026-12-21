@@ -54,4 +54,46 @@ describe('QC Summary Stats & 20-Point Limit Establishment Engine', () => {
     expect(ok.nIncluded).toBe(19);
     expect(ok.establishedMean).toBeCloseTo(40.03, 1);
   });
+
+  it('handles edge cases for convertRangeToSd, summaryStats (n=0, n=1, QGI), and establishLimits', () => {
+    expect(() => convertRangeToSd(50, 40, '2SD')).toThrow();
+    expect(() => convertRangeToSd(40, 40, '3SD')).toThrow();
+
+    const empty = summaryStats([], { mean: 40, sd: 2 }, 10);
+    expect(empty.n).toBe(0);
+    expect(empty.observedMean).toBeNull();
+    expect(empty.observedSd).toBeNull();
+    expect(empty.sigma).toBeNull();
+
+    const one = summaryStats([{ value: 41, at: '2026-12-01T08:00:00Z', status: 'accepted' }], { mean: 40, sd: 2 }, 10);
+    expect(one.n).toBe(1);
+    expect(one.observedMean).toBe(41);
+    expect(one.observedSd).toBeNull();
+    expect(one.biasPct).toBeCloseTo(2.5, 2);
+
+    // Sigma < 4 computes QGI
+    const lowSigmaPts: StatsPoint[] = [
+      { value: 42, at: '2026-12-01T08:00:00Z', status: 'accepted' },
+      { value: 44, at: '2026-12-02T08:00:00Z', status: 'accepted' },
+      { value: 41, at: '2026-12-03T08:00:00Z', status: 'accepted' },
+      { value: 45, at: '2026-12-04T08:00:00Z', status: 'accepted' },
+    ];
+    const ls = summaryStats(lowSigmaPts, { mean: 40, sd: 2 }, 10);
+    expect(ls.sigma).not.toBeNull();
+    expect(ls.sigma!).toBeLessThan(4);
+    expect(ls.qgi).not.toBeNull();
+
+    // Missing/zero provisional SD
+    expect(establishLimits({ mean: 40, sd: 0 }, makeSeries(Array(20).fill(40))).ready).toBe(false);
+    // Invalid target mean = 0 in summaryStats
+    const zeroMean = summaryStats([{ value: 1, at: '2026-12-01T08:00:00Z', status: 'accepted' }, { value: 2, at: '2026-12-02T08:00:00Z', status: 'accepted' }], { mean: 0, sd: 1 });
+    expect(zeroMean.biasPct).toBeNull();
+
+    // Lab timezone grouping (valid IANA TZ + fallback)
+    const vals = [39, 41, 40, 40.5, 39.5, 41, 39, 40, 40.2, 39.8, 40.1, 39.9, 40.3, 39.7, 40.4, 39.6, 40.2, 39.8, 40.0, 40.1];
+    const tzOk = establishLimits({ mean: 40, sd: 2 }, makeSeries(vals), { timezone: 'Africa/Lagos' });
+    expect(tzOk.ready).toBe(true);
+    const badTz = establishLimits({ mean: 40, sd: 2 }, makeSeries(vals), { timezone: 'Invalid/Zone' });
+    expect(badTz.ready).toBe(true);
+  });
 });

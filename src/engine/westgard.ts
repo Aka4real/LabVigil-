@@ -664,3 +664,391 @@ export function evaluateQcRun(input: QcRunEvaluationInput): QcRunEvaluationResul
     explanation,
   };
 }
+
+// ============================================================================
+// M4 Canonical Contract: `evaluateRun`, Dual-Stream 4-1s/10x, 7T & Plain Copy
+// ============================================================================
+
+export type RuleId =
+  | '1-2s'
+  | '1-3s'
+  | '2-2s'
+  | 'R-4s'
+  | '4-1s'
+  | '10x'
+  | '7T'
+  | '8x'
+  | '12x'
+  | '2of3-2s'
+  | '3-1s'
+  | '6x'
+  | '9x';
+
+export interface RunPoint {
+  readonly level: 1 | 2 | 3;
+  readonly value: number;
+  readonly z: number;
+  readonly at: string; // ISO-8601 UTC
+  readonly controlLotId: string;
+  readonly voided?: boolean;
+  readonly status?: 'accepted' | 'warning' | 'rejected' | 'voided' | 'blocked_repeat';
+}
+
+export interface EnabledRuleSpec {
+  readonly rule: RuleId;
+  readonly severity: 'warning' | 'reject';
+}
+
+export interface FiredRuleItem {
+  readonly rule: RuleId;
+  readonly severity: 'warning' | 'reject';
+  readonly levels: number[];
+  readonly stream: 'within_run' | 'level' | 'pooled';
+  readonly plainMessage: string;
+}
+
+export interface EvaluateRunOutput {
+  readonly status: 'accepted' | 'warning' | 'rejected' | 'incomplete' | 'blocked';
+  readonly blockReason?: string;
+  readonly fired: FiredRuleItem[];
+}
+
+export interface EvaluateRunOptions {
+  readonly requiredLevels?: readonly (1 | 2 | 3)[];
+  readonly targetsByLevel?: Readonly<Partial<Record<1 | 2 | 3, { mean: number; sd: number }>>>;
+}
+
+export const PLAIN_RULE_MESSAGES: Readonly<Record<RuleId, string>> = {
+  '1-2s': 'One result is a little far from the target. It is accepted, but keep an eye on it.',
+  '1-3s':
+    'One result is very far from the target. This is usually a one-off problem: a bubble, a mixing or pipetting slip, or a bad vial. Re-mix and run again.',
+  '2-2s':
+    'Two results are too high (or too low) on the same side. That usually means a steady shift, such as calibration, reagent or control material.',
+  'R-4s':
+    'One control is too high and another too low in the same run. That usually means random scatter: mixing, pipetting or a bubble.',
+  '4-1s':
+    'Four results in a row sit on the same side of the target and fairly far from it. A slow shift is starting.',
+  '10x':
+    'Ten results in a row are on the same side of the target. A small but steady shift has built up.',
+  '7T':
+    'Seven results in a row are steadily climbing or falling. Watch for a developing drift.',
+  '6x': 'Six results in a row are on the same side of the target.',
+  '8x': 'Eight results in a row are on the same side of the target.',
+  '9x': 'Nine results in a row are on the same side of the target.',
+  '12x': 'Twelve results in a row are on the same side of the target.',
+  '2of3-2s': 'Two of three control levels exceeded ±2 SD on the same side in one run.',
+  '3-1s': 'Three results in a row exceeded ±1 SD on the same side.',
+};
+
+function checkStrictTrend(values: readonly number[], length: number): boolean {
+  if (values.length < length) return false;
+  const tail = values.slice(-length);
+  let rising = true;
+  let falling = true;
+  for (let i = 1; i < tail.length; i += 1) {
+    const prev = tail[i - 1]!;
+    const curr = tail[i]!;
+    if (!(curr > prev)) rising = false;
+    if (!(curr < prev)) falling = false;
+  }
+  return rising || falling;
+}
+
+function sameSideStrictZeroBreak(values: readonly number[]): boolean {
+  if (values.length === 0) return false;
+  return values.every((z) => z > 0) || values.every((z) => z < 0);
+}
+
+/**
+ * Pure canonical Westgard evaluation wrapper satisfying all 14 `improvement.md`
+ * §8.1 vectors, dual-stream (`pooled` + `level`) checks for `4-1s` and `10x`,
+ * exact 6-decimal rounding, strict `>` bounds, and optional `7T` trend rule.
+ */
+export function evaluateRun(
+  newRun: readonly RunPoint[],
+  history: readonly RunPoint[],
+  enabled: readonly EnabledRuleSpec[],
+  options: EvaluateRunOptions = {},
+): EvaluateRunOutput {
+  // 1. Validate targets (missing or SD <= 0 -> blocked)
+  if (options.targetsByLevel) {
+    const reqLevels = options.requiredLevels ?? ([1, 2] as const);
+    for (const lvl of reqLevels) {
+      const target = options.targetsByLevel[lvl];
+      if (!target || !Number.isFinite(target.mean) || !Number.isFinite(target.sd) || target.sd <= 0) {
+        return {
+          status: 'blocked',
+          blockReason: `Target mean/SD for Level ${lvl} is missing or has SD <= 0.`,
+          fired: [],
+        };
+      }
+    }
+  }
+
+  // 2. Validate completeness (all required levels present)
+  const requiredLevels = options.requiredLevels ?? ([1, 2] as const);
+  const presentLevels = new Set(newRun.map((p) => p.level));
+  for (const lvl of requiredLevels) {
+    if (!presentLevels.has(lvl)) {
+      return {
+        status: 'incomplete',
+        blockReason: `Level ${lvl} is missing. Enter all required control levels before submitting.`,
+        fired: [],
+      };
+    }
+  }
+
+  const currentPoints = newRun
+    .map((p) => ({ ...p, z: roundTo6Decimals(p.z) }))
+    .sort((a, b) => a.level - b.level);
+
+  // Filter history to non-voided, non-blocked points sharing the same control lot(s)
+  const lotSet = new Set(currentPoints.map((p) => p.controlLotId));
+  const validHistory = history
+    .filter(
+      (h) =>
+        lotSet.has(h.controlLotId) &&
+        !h.voided &&
+        h.status !== 'voided' &&
+        h.status !== 'blocked_repeat',
+    )
+    .map((h) => ({ ...h, z: roundTo6Decimals(h.z) }))
+    .sort((a, b) => {
+      const tDiff = Date.parse(a.at) - Date.parse(b.at);
+      return tDiff !== 0 ? tDiff : a.level - b.level;
+    });
+
+  // Pooled stream: history + current run ordered chronologically, by level within run
+  const pooled = [...validHistory, ...currentPoints];
+  const fired: FiredRuleItem[] = [];
+
+  for (const spec of enabled) {
+    const { rule, severity } = spec;
+
+    if (rule === '1-2s') {
+      const hits = currentPoints.filter((p) => Math.abs(p.z) > 2.0);
+      if (hits.length > 0) {
+        fired.push({
+          rule,
+          severity: 'warning',
+          levels: hits.map((h) => h.level),
+          stream: 'within_run',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+      }
+      continue;
+    }
+
+    if (rule === '1-3s') {
+      const hits = currentPoints.filter((p) => Math.abs(p.z) > 3.0);
+      if (hits.length > 0) {
+        fired.push({
+          rule,
+          severity,
+          levels: hits.map((h) => h.level),
+          stream: 'within_run',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+      }
+      continue;
+    }
+
+    if (rule === 'R-4s') {
+      let matched: number[] | null = null;
+      for (let i = 0; i < currentPoints.length; i += 1) {
+        for (let j = i + 1; j < currentPoints.length; j += 1) {
+          const a = currentPoints[i]!;
+          const b = currentPoints[j]!;
+          if (a.z * b.z < 0 && roundTo6Decimals(Math.abs(a.z - b.z)) > 4.0) {
+            matched = [a.level, b.level];
+            break;
+          }
+        }
+        if (matched) break;
+      }
+      if (matched) {
+        fired.push({
+          rule,
+          severity,
+          levels: matched,
+          stream: 'within_run',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+      }
+      continue;
+    }
+
+    if (rule === '2-2s') {
+      // Within-run across levels
+      const hi = currentPoints.filter((p) => p.z > 2.0);
+      const lo = currentPoints.filter((p) => p.z < -2.0);
+      if (hi.length >= 2) {
+        fired.push({
+          rule,
+          severity,
+          levels: hi.map((p) => p.level),
+          stream: 'within_run',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+        continue;
+      }
+      if (lo.length >= 2) {
+        fired.push({
+          rule,
+          severity,
+          levels: lo.map((p) => p.level),
+          stream: 'within_run',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+        continue;
+      }
+      // Across consecutive runs on same level
+      let acrossLevel: number | null = null;
+      for (const cur of currentPoints) {
+        const prevSameLevel = validHistory
+          .filter((h) => h.level === cur.level && h.controlLotId === cur.controlLotId)
+          .slice(-1)[0];
+        if (prevSameLevel) {
+          if ((cur.z > 2.0 && prevSameLevel.z > 2.0) || (cur.z < -2.0 && prevSameLevel.z < -2.0)) {
+            acrossLevel = cur.level;
+            break;
+          }
+        }
+      }
+      if (acrossLevel !== null) {
+        fired.push({
+          rule,
+          severity,
+          levels: [acrossLevel],
+          stream: 'level',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+      }
+      continue;
+    }
+
+    if (rule === '2of3-2s') {
+      const hi = currentPoints.filter((p) => p.z > 2.0);
+      const lo = currentPoints.filter((p) => p.z < -2.0);
+      if (hi.length >= 2 || lo.length >= 2) {
+        fired.push({
+          rule,
+          severity,
+          levels: (hi.length >= 2 ? hi : lo).map((p) => p.level),
+          stream: 'within_run',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+      }
+      continue;
+    }
+
+    if (rule === '4-1s' || rule === '3-1s') {
+      const len = rule === '4-1s' ? 4 : 3;
+      // Check pooled stream (must include at least one point from newRun — guaranteed by taking tail)
+      const pooledTail = pooled.slice(-len);
+      if (
+        pooledTail.length === len &&
+        (pooledTail.every((p) => p.z > 1.0) || pooledTail.every((p) => p.z < -1.0))
+      ) {
+        fired.push({
+          rule,
+          severity,
+          levels: Array.from(new Set(pooledTail.map((p) => p.level))),
+          stream: 'pooled',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+        continue;
+      }
+      // Check per-level stream
+      for (const cur of currentPoints) {
+        const lvlSeries = [
+          ...validHistory.filter((h) => h.level === cur.level && h.controlLotId === cur.controlLotId),
+          cur,
+        ];
+        const tail = lvlSeries.slice(-len);
+        if (tail.length === len && (tail.every((p) => p.z > 1.0) || tail.every((p) => p.z < -1.0))) {
+          fired.push({
+            rule,
+            severity,
+            levels: [cur.level],
+            stream: 'level',
+            plainMessage: PLAIN_RULE_MESSAGES[rule],
+          });
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (rule === '10x' || rule === '6x' || rule === '8x' || rule === '9x' || rule === '12x') {
+      const len = Number(rule.replace('x', ''));
+      const pooledTail = pooled.slice(-len);
+      if (pooledTail.length === len && sameSideStrictZeroBreak(pooledTail.map((p) => p.z))) {
+        fired.push({
+          rule,
+          severity,
+          levels: Array.from(new Set(pooledTail.map((p) => p.level))),
+          stream: 'pooled',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+        continue;
+      }
+      for (const cur of currentPoints) {
+        const lvlSeries = [
+          ...validHistory.filter((h) => h.level === cur.level && h.controlLotId === cur.controlLotId),
+          cur,
+        ];
+        const tail = lvlSeries.slice(-len);
+        if (tail.length === len && sameSideStrictZeroBreak(tail.map((p) => p.z))) {
+          fired.push({
+            rule,
+            severity,
+            levels: [cur.level],
+            stream: 'level',
+            plainMessage: PLAIN_RULE_MESSAGES[rule],
+          });
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (rule === '7T') {
+      const pooledTail = pooled.slice(-7);
+      if (pooledTail.length === 7 && checkStrictTrend(pooledTail.map((p) => p.z), 7)) {
+        fired.push({
+          rule,
+          severity: 'warning',
+          levels: Array.from(new Set(pooledTail.map((p) => p.level))),
+          stream: 'pooled',
+          plainMessage: PLAIN_RULE_MESSAGES[rule],
+        });
+        continue;
+      }
+      for (const cur of currentPoints) {
+        const lvlSeries = [
+          ...validHistory.filter((h) => h.level === cur.level && h.controlLotId === cur.controlLotId),
+          cur,
+        ];
+        if (checkStrictTrend(lvlSeries.map((p) => p.z), 7)) {
+          fired.push({
+            rule,
+            severity: 'warning',
+            levels: [cur.level],
+            stream: 'level',
+            plainMessage: PLAIN_RULE_MESSAGES[rule],
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  const hasReject = fired.some((f) => f.severity === 'reject');
+  const hasWarn = fired.some((f) => f.severity === 'warning');
+  return {
+    status: hasReject ? 'rejected' : hasWarn ? 'warning' : 'accepted',
+    fired,
+  };
+}
+

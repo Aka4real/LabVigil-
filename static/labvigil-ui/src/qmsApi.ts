@@ -141,4 +141,88 @@ export const qmsApi = {
   logPatientTestTally: (labId: string, lotId: string, patientTestCount: number, note?: string) => callQms<{ ok: true; remainingUnits: number }>('logPatientTestTally', { labId, lotId, patientTestCount, note }),
   previewEstablishedLimits: (payload: Record<string, unknown>) => callQms<{ ok: true; result: { ready: boolean; reason: string | null; nIncluded: number; nExcluded: number; establishedMean: number | null; establishedSd: number | null; cvPct: number | null } }>('previewEstablishedLimits', payload),
   approveEstablishedLimit: (payload: Record<string, unknown>) => callQms<{ ok: true; id: string }>('approveEstablishedLimit', payload),
+  // M4
+  listTodayBenchBoard: (labId: string, filters?: { department?: string; instrumentId?: string; eventDate?: string }) =>
+    callQms<{
+      ok: true;
+      items: Array<{
+        assayId: string;
+        code: string;
+        name: string;
+        department: string;
+        instrumentId: string | null;
+        analyzerId: string;
+        lockStatus: string;
+        reportingStatus: string;
+        clearedForTesting: boolean;
+        lastRunAt: string | null;
+        lastVerdict: string | null;
+        lastAttemptNo: number;
+        maxRetries: number;
+        statusChip: 'cleared' | 'warning' | 'passed_after_retry' | 'due' | 'overdue' | 'retrying' | 'not_cleared';
+        tags: string[];
+        hasValidCalibration: boolean;
+        qcEvent: { id: string; status: string; triggerKind: string; attemptsCount: number; dueAt: string } | null;
+      }>;
+      summary: {
+        dueToday: number;
+        failingCount: number;
+        retryingCount: number;
+        clearedCount: number;
+        overdueCount: number;
+        noCalibrationCount: number;
+      };
+    }>('listTodayBenchBoard', { labId, ...filters }),
+  submitDailyQcRun: (payload: Record<string, unknown>) =>
+    callQms<{
+      ok: boolean;
+      deduplicated: boolean;
+      status: string;
+      errorCode: string | null;
+      message: string;
+      runId: string | null;
+      qcEventId: string | null;
+      attemptNo: number;
+      retriesUsed: number;
+      retriesRemaining: number;
+      escalationRequired: boolean;
+      tags: string[];
+      firedRules: Array<{ rule: string; severity: string; plainMessage: string }>;
+      lotWarnings: string[];
+      duplicateSlotWarning: boolean;
+      maxAbsZ: number;
+    }>('submitDailyQcRun', payload),
+  voidQcValue: (labId: string, qcValueId: string, voidReason: string) =>
+    callQms<{ ok: true; id: string; runId: string; voidedAt: string }>('voidQcValue', { labId, qcValueId, voidReason }),
+  listQcHistoryForChart: (labId: string, assayId: string, limit?: number) =>
+    callQms<{
+      ok: true;
+      runs: Array<{
+        runId: string;
+        runSeq: number;
+        runTimestamp: string;
+        operatorAccountId: string;
+        attemptNo: number;
+        parentRunId: string | null;
+        triggerKind: string;
+        reagentLotId: string;
+        calibrationId: string | null;
+        verdict: string;
+        correctiveActionCode: string | null;
+        firedRules: Array<{ rule: string; severity: string; plainMessage: string }>;
+        tags: string[];
+        values: Array<{
+          id: string;
+          levelNo: 1 | 2 | 3;
+          controlLotId: string;
+          measuredValue: number;
+          zScore: number;
+          voided: boolean;
+          voidReason: string | null;
+          voidedBy: string | null;
+          voidedAt: string | null;
+        }>;
+      }>;
+      events: Array<{ at: string; kind: string; label: string }>;
+    }>('listQcHistoryForChart', { labId, assayId, limit }),
 };

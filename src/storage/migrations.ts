@@ -651,6 +651,46 @@ export const CREATE_STOCK_ALERTS_TABLE = `CREATE TABLE IF NOT EXISTS stock_alert
   UNIQUE KEY uq_stock_alert_key (lab_id, lot_id, threshold_key)
 )`;
 
+export const CREATE_QC_EVENTS_TABLE = `CREATE TABLE IF NOT EXISTS qc_events (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  assay_id VARCHAR(36) NOT NULL,
+  instrument_id VARCHAR(36) DEFAULT NULL,
+  slot_id VARCHAR(36) DEFAULT NULL,
+  event_date DATE NOT NULL,
+  trigger_kind VARCHAR(32) NOT NULL DEFAULT 'scheduled',
+  due_at DATETIME NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'due',
+  attempts_count INT NOT NULL DEFAULT 0,
+  cleared_at DATETIME DEFAULT NULL,
+  cleared_by VARCHAR(128) DEFAULT NULL,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  INDEX idx_qc_evt_lab_date (lab_id, event_date, status),
+  INDEX idx_qc_evt_assay (lab_id, assay_id, event_date)
+)`;
+
+export const CREATE_QC_VALUES_TABLE = `CREATE TABLE IF NOT EXISTS qc_values (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  run_id VARCHAR(36) NOT NULL,
+  assay_id VARCHAR(36) NOT NULL,
+  level_no TINYINT NOT NULL,
+  control_lot_id VARCHAR(36) NOT NULL,
+  target_id VARCHAR(36) NOT NULL,
+  measured_value DECIMAL(12,4) NOT NULL,
+  z_score DECIMAL(8,4) NOT NULL,
+  exclude_from_stats TINYINT(1) NOT NULL DEFAULT 0,
+  exclude_reason VARCHAR(255) DEFAULT NULL,
+  void_reason VARCHAR(255) DEFAULT NULL,
+  voided_by VARCHAR(128) DEFAULT NULL,
+  voided_at DATETIME DEFAULT NULL,
+  created_at DATETIME NOT NULL,
+  INDEX idx_qc_val_run (lab_id, run_id),
+  INDEX idx_qc_val_assay_lot (lab_id, assay_id, control_lot_id, level_no)
+)`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -708,6 +748,9 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v017c_inventory_lots', table: 'inventory_lots', ddl: CREATE_INVENTORY_LOTS_TABLE },
   { name: 'v018a_stock_ledger', table: 'stock_ledger', ddl: CREATE_STOCK_LEDGER_TABLE },
   { name: 'v018b_stock_alerts', table: 'stock_alerts', ddl: CREATE_STOCK_ALERTS_TABLE },
+  // M4: QC Obligation Events & Normalized Values
+  { name: 'v021a_qc_events', table: 'qc_events', ddl: CREATE_QC_EVENTS_TABLE },
+  { name: 'v021b_qc_values', table: 'qc_values', ddl: CREATE_QC_VALUES_TABLE },
 ] as const;
 
 export interface SchemaReadyMarker {

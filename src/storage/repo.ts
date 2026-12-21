@@ -64,6 +64,8 @@ export const ALLOWED_TABLES = [
   'inventory_lots',
   'stock_ledger',
   'stock_alerts',
+  'qc_events',
+  'qc_values',
 ] as const;
 
 export type LabVigilTableName = (typeof ALLOWED_TABLES)[number];
