@@ -492,4 +492,21 @@ describe('Lab Auth, Onboarding, Approval, Invite Links & PrecisionPath Demo Isol
     expect(getTbl('labs').some((r) => r.id === realLab.session.labId)).toBe(true);
     expect(getTbl('user_accounts').some((r) => r.email === 'grace@mercy.lab')).toBe(true);
   });
+
+  it('clears legacy Cohort B (lab-demo-diagnostics, defaulted is_demo=0 by v025) so both judge logins succeed', async () => {
+    // Legacy Cohort B rows defaulted to is_demo = 0 when v025 added labs.is_demo
+    getTbl('labs').push({ id: 'lab-demo-diagnostics', name: 'Old Cohort B', is_demo: 0, status: 'live' });
+    getTbl('lab_departments').push({ id: 'dept-b-chem', lab_id: 'lab-demo-diagnostics', code: 'CHEM_PATH', name: 'Chemical Pathology' });
+    getTbl('instruments').push({ id: 'inst-selectra-prom', lab_id: 'lab-demo-diagnostics', name: 'Selectra ProM' });
+    getTbl('panel_analytes').push({ id: 'pa-b-1', lab_id: 'lab-demo-diagnostics', panel_id: 'panel-b-lft', analyte_id: 'an-alt' });
+
+    const prov = await provisionPrecisionPathDemoLab({ wipeLegacyCohortA: true });
+    expect(prov.status).toBe('PROVISIONED');
+    expect(prov.wipedLegacyCohortA).toBe(true);
+
+    const dirLogin = await signInWithPassword({ email: JUDGE_DIRECTOR_EMAIL, password: JUDGE_DIRECTOR_PASSWORD });
+    const sciLogin = await signInWithPassword({ email: JUDGE_SCIENTIST_EMAIL, password: JUDGE_SCIENTIST_PASSWORD });
+    expect(dirLogin.session.labId).toBe(DEMO_LAB_ID);
+    expect(sciLogin.session.labId).toBe(DEMO_LAB_ID);
+  });
 });

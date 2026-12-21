@@ -241,13 +241,17 @@ async function purgeDemoLabRows(): Promise<void> {
     await Promise.all(
       chunk.map((table) => {
         if (table === 'labs') {
-          return executeDml('DELETE FROM `labs` WHERE `id` = ?', [DEMO_LAB_ID]).catch(() => undefined);
+          return executeDml('DELETE FROM `labs` WHERE `id` IN (?, ?)', [DEMO_LAB_ID, COHORT_B_LAB_ID]).catch(() => undefined);
         }
         if (table === 'user_accounts') {
           return executeDml('DELETE FROM `user_accounts` WHERE `is_demo` = 1').catch(() => undefined);
         }
+        // Never punch holes in the global SHA-256 audit hash chain during a scoped purge.
+        if (table === 'audit_ledger') {
+          return Promise.resolve(undefined);
+        }
         // Tables without a lab_id column simply fail this statement and are skipped.
-        return executeDml(`DELETE FROM \`${table}\` WHERE \`lab_id\` = ?`, [DEMO_LAB_ID]).catch(() => undefined);
+        return executeDml(`DELETE FROM \`${table}\` WHERE \`lab_id\` IN (?, ?)`, [DEMO_LAB_ID, COHORT_B_LAB_ID]).catch(() => undefined);
       }),
     );
   }
@@ -292,11 +296,13 @@ export async function provisionPrecisionPathDemoLab(options: {
 
   if (options.wipeLegacyCohortA) {
     // Safety guard: only wipe legacy practice data if ZERO real (non-demo) labs/accounts exist.
-    const [realLabs, realUsers] = await Promise.all([
-      queryRows<{ id: string }>('SELECT `id` FROM `labs` WHERE `is_demo` = 0 LIMIT 1').catch(() => [] as Array<{ id: string }>),
+    const [candidateLabs, realUsers] = await Promise.all([
+      queryRows<{ id: string }>('SELECT `id` FROM `labs` WHERE `is_demo` = 0').catch(() => [] as Array<{ id: string }>),
       queryRows<{ id: string }>('SELECT `id` FROM `user_accounts` WHERE `is_demo` = 0 LIMIT 1').catch(() => [] as Array<{ id: string }>),
     ]);
+    const realLabs = candidateLabs.filter((l) => l.id !== 'default-lab' && l.id !== COHORT_B_LAB_ID);
 
+    console.info(`[LabVigil][DemoProvisioner] realLabs=${realLabs.length} realUsers=${realUsers.length}`);
     if (realLabs.length === 0 && realUsers.length === 0) {
       await truncateAllTables();
       await kvs.delete(SEED_STATUS_KEY).catch(() => undefined);
