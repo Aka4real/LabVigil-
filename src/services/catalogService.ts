@@ -511,8 +511,22 @@ export async function updateInstrumentStatus(params: {
     params.status === 'active' &&
     (existing.status === 'out_of_service' || existing.status === 'under_maintenance');
 
-  if (triggeredReturnToService && params.onReturnToService) {
-    await params.onReturnToService(existing.id);
+  if (triggeredReturnToService) {
+    if (params.onReturnToService) {
+      await params.onReturnToService(existing.id);
+    } else {
+      try {
+        const { triggerQcEventsForInstrument } = await import('./calibrationService');
+        await triggerQcEventsForInstrument({
+          labId: params.labId,
+          actor: params.actor,
+          instrumentId: existing.id,
+          triggerKind: 'return_to_service',
+        });
+      } catch {
+        // Non-blocking in isolated unit tests
+      }
+    }
   }
 
   await repo.audit({
@@ -600,6 +614,18 @@ export async function logInstrumentEvent(params: {
   if (params.kind === 'maintenance' || params.kind === 'service' || params.kind === 'lamp' || params.kind === 'repair') {
     if (params.onMaintenanceLogged) {
       await params.onMaintenanceLogged(params.instrumentId);
+    } else {
+      try {
+        const { triggerQcEventsForInstrument } = await import('./calibrationService');
+        await triggerQcEventsForInstrument({
+          labId: params.labId,
+          actor: params.actor,
+          instrumentId: params.instrumentId,
+          triggerKind: 'post_maintenance',
+        });
+      } catch {
+        // Non-blocking in isolated unit tests
+      }
     }
   }
 

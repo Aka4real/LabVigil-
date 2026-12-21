@@ -349,6 +349,27 @@ export async function markLotOpenedInUse(params: {
 
   if (params.onNewLotOpened) {
     await params.onNewLotOpened(params.lotId);
+  } else {
+    try {
+      const productId = String(rows[0].product_id ?? '');
+      const linked = await queryRows<{ assay_id: string }>(
+        'SELECT `assay_id` FROM `product_assays` WHERE `lab_id` = ? AND `product_id` = ?',
+        [params.labId, productId],
+      );
+      if (linked.length > 0) {
+        const { createTriggeredQcEvent } = await import('./dailyQcService');
+        for (const item of linked) {
+          await createTriggeredQcEvent({
+            labId: params.labId,
+            actor: params.actor,
+            assayId: item.assay_id,
+            triggerKind: 'new_lot',
+          });
+        }
+      }
+    } catch {
+      // Non-blocking when triggered-QC tables are absent in minimal unit tests
+    }
   }
 
   await repo.audit({

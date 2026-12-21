@@ -1397,6 +1397,82 @@ resolver.define('listQcHistoryForChart', async (req) => {
   }
 });
 
+// ============================================================================
+// M5: Calibration Management, Countersign & Root-Cause Investigator
+// ============================================================================
+
+async function importCalibration() {
+  return import('./services/calibrationService');
+}
+
+resolver.define('listCalibrations', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cal = await importCalibration();
+    const p = (req?.payload ?? {}) as { labId: string; assayId?: string };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const calibrations = await cal.listCalibrationsForLab(p.labId, actor, p.assayId);
+    return { ok: true, calibrations };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('recordCalibration', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cal = await importCalibration();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof cal.recordCalibration>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await cal.recordCalibration({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('countersignCalibration', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cal = await importCalibration();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof cal.countersignCalibration>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const res = await cal.countersignCalibration({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('runFailureInvestigation', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const cal = await importCalibration();
+    const p = (req?.payload ?? {}) as { labId: string; assayId: string; runId?: string | null };
+    const actor = await onb.resolveActorForLab(
+      String(p.labId ?? ''),
+      getActorAccountId(req as { context?: { accountId?: string } }),
+    );
+    const investigation = await cal.runFailureInvestigationForAssay({ ...p, actor });
+    return { ok: true, investigation };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**

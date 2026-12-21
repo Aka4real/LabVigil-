@@ -691,6 +691,50 @@ export const CREATE_QC_VALUES_TABLE = `CREATE TABLE IF NOT EXISTS qc_values (
   INDEX idx_qc_val_assay_lot (lab_id, assay_id, control_lot_id, level_no)
 )`;
 
+export const CREATE_CALIBRATION_SCHEDULES_TABLE = `CREATE TABLE IF NOT EXISTS calibration_schedules (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  assay_id VARCHAR(36) NOT NULL,
+  instrument_id VARCHAR(36) DEFAULT NULL,
+  interval_days INT NOT NULL DEFAULT 30,
+  last_valid_cal_at DATETIME DEFAULT NULL,
+  next_due_at DATETIME DEFAULT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'active',
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_cal_sched_lab_assay (lab_id, assay_id)
+)`;
+
+export const CREATE_CALIBRATIONS_TABLE = `CREATE TABLE IF NOT EXISTS calibrations (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  assay_id VARCHAR(36) NOT NULL,
+  instrument_id VARCHAR(36) DEFAULT NULL,
+  calibrator_lot_id VARCHAR(36) DEFAULT NULL,
+  reagent_lot_id VARCHAR(36) DEFAULT NULL,
+  performed_at DATETIME NOT NULL,
+  performed_by VARCHAR(128) NOT NULL,
+  reason VARCHAR(64) NOT NULL DEFAULT 'scheduled',
+  calibration_type VARCHAR(24) NOT NULL DEFAULT 'two_point',
+  factor_or_slope DECIMAL(12,6) DEFAULT NULL,
+  r_squared DECIMAL(8,6) DEFAULT NULL,
+  values_json TEXT,
+  acceptance_criteria VARCHAR(255) DEFAULT NULL,
+  outcome VARCHAR(16) NOT NULL DEFAULT 'passed',
+  status VARCHAR(24) NOT NULL DEFAULT 'valid',
+  expires_at DATETIME DEFAULT NULL,
+  reviewed_by VARCHAR(128) DEFAULT NULL,
+  reviewed_at DATETIME DEFAULT NULL,
+  remarks TEXT,
+  attachments_json TEXT,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  INDEX idx_cal_lab_assay (lab_id, assay_id, status),
+  INDEX idx_cal_expires (lab_id, status, expires_at)
+)`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -751,6 +795,9 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   // M4: QC Obligation Events & Normalized Values
   { name: 'v021a_qc_events', table: 'qc_events', ddl: CREATE_QC_EVENTS_TABLE },
   { name: 'v021b_qc_values', table: 'qc_values', ddl: CREATE_QC_VALUES_TABLE },
+  // M5: Calibration Schedules & Records
+  { name: 'v020a_calibration_schedules', table: 'calibration_schedules', ddl: CREATE_CALIBRATION_SCHEDULES_TABLE },
+  { name: 'v020b_calibrations', table: 'calibrations', ddl: CREATE_CALIBRATIONS_TABLE },
 ] as const;
 
 export interface SchemaReadyMarker {

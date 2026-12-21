@@ -225,4 +225,55 @@ export const qmsApi = {
       }>;
       events: Array<{ at: string; kind: string; label: string }>;
     }>('listQcHistoryForChart', { labId, assayId, limit }),
+  // M5
+  listCalibrations: (labId: string, assayId?: string) =>
+    callQms<{
+      ok: true;
+      calibrations: Array<{
+        id: string;
+        assayId: string;
+        instrumentId: string | null;
+        calibratorLotId: string | null;
+        reagentLotId: string | null;
+        performedAt: string;
+        performedBy: string;
+        reason: string;
+        calibrationType: string;
+        factorOrSlope: number | null;
+        rSquared: number | null;
+        outcome: string;
+        status: string;
+        expiresAt: string | null;
+        reviewedBy: string | null;
+        remarks: string | null;
+      }>;
+    }>('listCalibrations', { labId, assayId }),
+  recordCalibration: (payload: Record<string, unknown>) =>
+    callQms<{ ok: true; calibration: Record<string, unknown>; triggeredQcEventId: string | null; autoTicketRecommended: boolean }>('recordCalibration', payload),
+  countersignCalibration: (labId: string, calibrationId: string, decision: 'approve' | 'reject', remarks?: string) =>
+    callQms<{ ok: true; calibration: Record<string, unknown>; triggeredQcEventId: string | null }>('countersignCalibration', { labId, calibrationId, decision, remarks }),
+  runFailureInvestigation: (labId: string, assayId: string, runId?: string | null) =>
+    callQms<{
+      ok: true;
+      investigation: {
+        disclaimer: string;
+        suspects: Array<{ category: string; points: number; confidence: string; evidence: string[]; firstAction: string }>;
+        whatChanged: string[];
+        crossChecks7d: {
+          sameInstrumentRejectRatioPct: number | null;
+          sameReagentLotOtherAssaysAffected: number;
+          sameControlLotOtherAnalytesAffected: number;
+          calibrationStatus: string;
+          ep26DriftAlert: boolean;
+          coldChainExcursion: boolean;
+        };
+        errorPatternSummary: {
+          direction: string;
+          maxAbsZ: number;
+          errorClass: string;
+          levelsAffected: number[];
+          qgiHint: string | null;
+        };
+      };
+    }>('runFailureInvestigation', { labId, assayId, runId }),
 };
