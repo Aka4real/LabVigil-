@@ -31,23 +31,37 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
   const [jiraQuery, setJiraQuery] = useState('');
   const [jiraResults, setJiraResults] = useState<Array<{ accountId: string; displayName: string }>>([]);
   const [pin, setPin] = useState('');
+  const [jobRuns, setJobRuns] = useState<Array<{ id: string; jobName: string; windowKey: string; status: string; startedAt: string; finishedAt: string | null }>>([]);
+  const [loadingJobs, setLoadingJobs] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [profileRes, peopleRes] = await Promise.all([
+      const [profileRes, peopleRes, jobsRes] = await Promise.all([
         qmsApi.getLabProfile(labId),
         qmsApi.listPersonnel(labId),
+        qmsApi.listRecentJobRuns(labId).catch(() => ({ ok: true as const, jobs: [] })),
       ]);
       setLab(profileRes.lab);
       setSettings(profileRes.lab?.settings ?? null);
       setMembers(peopleRes.members);
+      setJobRuns(jobsRes.jobs);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   }, [labId]);
+
+  const refreshJobs = async () => {
+    setLoadingJobs(true);
+    try {
+      const jobsRes = await qmsApi.listRecentJobRuns(labId).catch(() => ({ ok: true as const, jobs: [] }));
+      setJobRuns(jobsRes.jobs);
+    } finally {
+      setLoadingJobs(false);
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -302,6 +316,56 @@ export function PeopleSettingsView({ labId }: PeopleSettingsViewProps) {
             {lab?.supportAccessEnabled ? 'Revoke Support Access' : 'Grant 24h Read-Only Access'}
           </button>
         </div>
+      </div>
+
+      <div className="lv-card lv-stack">
+        <div className="lv-card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div>
+            <h3 className="lv-card-title">Scheduled Job Health</h3>
+            <p className="lv-muted" style={{ fontSize: 13, margin: 0 }}>
+              Tracks the 7 idempotent Forge scheduledTrigger jobs across <code>fiveMinute</code> (QC event generation, ticket escalation timers), <code>hour</code> (stock watch, calibration watch, weekly review builder, daily digest), and <code>day</code> (audit chain check) cadences.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="lv-btn lv-touch-target"
+            disabled={loadingJobs}
+            onClick={() => void refreshJobs()}
+          >
+            {loadingJobs ? 'Refreshing…' : 'Refresh Job Health'}
+          </button>
+        </div>
+
+        {jobRuns.length === 0 ? (
+          <div className="lv-well" style={{ fontSize: 13 }}>
+            No scheduled job executions recorded yet for this laboratory. Once Forge triggers run (every 5 minutes, hourly, or daily), each idempotent window key and status appears here.
+          </div>
+        ) : (
+          <div className="lv-table-wrap">
+            <table className="lv-table">
+              <thead>
+                <tr>
+                  <th>Job</th>
+                  <th>Window Key</th>
+                  <th>Status</th>
+                  <th>Started</th>
+                  <th>Finished</th>
+                </tr>
+              </thead>
+              <tbody>
+                {jobRuns.map((j) => (
+                  <tr key={j.id}>
+                    <td className="lv-mono"><strong>{j.jobName}</strong></td>
+                    <td className="lv-mono">{j.windowKey}</td>
+                    <td><span className="lv-badge">{j.status}</span></td>
+                    <td className="lv-mono">{j.startedAt}</td>
+                    <td className="lv-mono">{j.finishedAt ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     </section>
   );

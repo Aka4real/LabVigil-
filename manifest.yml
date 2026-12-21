@@ -60,6 +60,15 @@ modules:
     - key: labvigil-schema-watchdog
       function: lifecycle-fn
       interval: hour
+    - key: labvigil-five-minute-jobs
+      function: lifecycle-fn
+      interval: fiveMinute
+    - key: labvigil-hourly-jobs
+      function: lifecycle-fn
+      interval: hour
+    - key: labvigil-daily-jobs
+      function: lifecycle-fn
+      interval: day
 
   consumer:
     - key: labvigil-async-consumer

@@ -1,8 +1,8 @@
 import { kvs } from '@forge/kvs';
 import { migrationRunner } from '@forge/sql';
 
-export const SCHEMA_VERSION_KEY = 'schema:v012';
-export const SCHEMA_VERSION = 'v012';
+export const SCHEMA_VERSION_KEY = 'schema:v024';
+export const SCHEMA_VERSION = 'v024';
 
 export interface SchemaMigrationDefinition {
   readonly name: string;
@@ -863,6 +863,79 @@ export const CREATE_WEEKLY_REVIEW_AMENDMENTS_TABLE = `CREATE TABLE IF NOT EXISTS
   INDEX idx_wrev_amend_review (lab_id, review_id, created_at)
 )`;
 
+export const CREATE_REQUISITIONS_TABLE = `CREATE TABLE IF NOT EXISTS requisitions (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  number VARCHAR(32) NOT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'draft',
+  ticket_id VARCHAR(36) DEFAULT NULL,
+  requested_by VARCHAR(128) NOT NULL,
+  validated_by VARCHAR(128) DEFAULT NULL,
+  approved_by VARCHAR(128) DEFAULT NULL,
+  needed_by DATE DEFAULT NULL,
+  supplier VARCHAR(96) DEFAULT NULL,
+  urgency VARCHAR(16) NOT NULL DEFAULT 'normal',
+  justification TEXT,
+  currency VARCHAR(8) NOT NULL DEFAULT 'USD',
+  total_estimated_cost DECIMAL(14,2) DEFAULT 0.00,
+  version INT NOT NULL DEFAULT 1,
+  created_at DATETIME NOT NULL,
+  created_by VARCHAR(128) NOT NULL,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_req_lab_number (lab_id, number),
+  INDEX idx_req_lab_status (lab_id, status)
+)`;
+
+export const CREATE_REQUISITION_LINES_TABLE = `CREATE TABLE IF NOT EXISTS requisition_lines (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  requisition_id VARCHAR(36) NOT NULL,
+  product_id VARCHAR(36) NOT NULL,
+  packs_requested DECIMAL(10,2) NOT NULL,
+  packs_received DECIMAL(10,2) NOT NULL DEFAULT 0,
+  units_per_pack DECIMAL(10,2) NOT NULL DEFAULT 1,
+  estimated_unit_cost DECIMAL(12,2) DEFAULT NULL,
+  INDEX idx_req_line_parent (lab_id, requisition_id)
+)`;
+
+export const CREATE_NOTIFICATIONS_TABLE = `CREATE TABLE IF NOT EXISTS notifications (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  recipient_account_id VARCHAR(128) NOT NULL,
+  type VARCHAR(48) NOT NULL,
+  priority VARCHAR(16) NOT NULL DEFAULT 'normal',
+  title VARCHAR(180) NOT NULL,
+  body TEXT NOT NULL,
+  entity_type VARCHAR(32) DEFAULT NULL,
+  entity_id VARCHAR(64) DEFAULT NULL,
+  read_at DATETIME DEFAULT NULL,
+  created_at DATETIME NOT NULL,
+  INDEX idx_notif_recipient (lab_id, recipient_account_id, read_at, created_at)
+)`;
+
+export const CREATE_NOTIFICATION_PREFS_TABLE = `CREATE TABLE IF NOT EXISTS notification_prefs (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  account_id VARCHAR(128) NOT NULL,
+  event_type VARCHAR(48) NOT NULL,
+  muted TINYINT(1) NOT NULL DEFAULT 0,
+  updated_at DATETIME NOT NULL,
+  UNIQUE KEY uq_notif_pref (lab_id, account_id, event_type)
+)`;
+
+export const CREATE_SCHEDULED_JOB_RUNS_TABLE = `CREATE TABLE IF NOT EXISTS scheduled_job_runs (
+  id VARCHAR(36) PRIMARY KEY,
+  lab_id VARCHAR(36) NOT NULL,
+  job_name VARCHAR(48) NOT NULL,
+  window_key VARCHAR(64) NOT NULL,
+  started_at DATETIME NOT NULL,
+  finished_at DATETIME DEFAULT NULL,
+  status VARCHAR(24) NOT NULL DEFAULT 'running',
+  summary_json TEXT,
+  UNIQUE KEY uq_job_window (job_name, lab_id, window_key),
+  INDEX idx_job_lab_started (lab_id, started_at)
+)`;
+
 export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v001_lab_assays', table: 'lab_assays', ddl: CREATE_LAB_ASSAYS_TABLE },
   { name: 'v002_qc_control_lots', table: 'qc_control_lots', ddl: CREATE_QC_CONTROL_LOTS_TABLE },
@@ -935,6 +1008,12 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationDefinition[] = [
   { name: 'v023a_weekly_reviews', table: 'weekly_reviews', ddl: CREATE_WEEKLY_REVIEWS_TABLE },
   { name: 'v023b_weekly_review_sections', table: 'weekly_review_sections', ddl: CREATE_WEEKLY_REVIEW_SECTIONS_TABLE },
   { name: 'v023c_weekly_review_amendments', table: 'weekly_review_amendments', ddl: CREATE_WEEKLY_REVIEW_AMENDMENTS_TABLE },
+  // M8: Requisitions, Notifications & Idempotent Scheduled Jobs
+  { name: 'v019a_requisitions', table: 'requisitions', ddl: CREATE_REQUISITIONS_TABLE },
+  { name: 'v019b_requisition_lines', table: 'requisition_lines', ddl: CREATE_REQUISITION_LINES_TABLE },
+  { name: 'v024a_notifications', table: 'notifications', ddl: CREATE_NOTIFICATIONS_TABLE },
+  { name: 'v024b_notification_prefs', table: 'notification_prefs', ddl: CREATE_NOTIFICATION_PREFS_TABLE },
+  { name: 'v024c_scheduled_job_runs', table: 'scheduled_job_runs', ddl: CREATE_SCHEDULED_JOB_RUNS_TABLE },
 ] as const;
 
 export interface SchemaReadyMarker {

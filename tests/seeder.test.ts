@@ -242,6 +242,7 @@ import { scanPayloadForPhi } from '../src/engine/phiGuard';
 import { evaluateQcRun } from '../src/engine/westgard';
 import { asyncWorkerHandler, uiResolver, workflowGateHandler } from '../src/index';
 import {
+  ALLOWED_TABLES,
   assertSingleStatementSql,
   getAllTableRowCounts,
   getAssayByCode,
@@ -298,7 +299,7 @@ describe('Async Synthetic Demo Seeder & Clean Reset (src/services/seeder.ts)', (
     ]);
 
     // Verify EVERY SQL query executed was strictly single-statement TiDB compliant (1 DELETE/table + 12 batch INSERTs)
-    expect(sqlLog.length).toBeLessThanOrEqual(60);
+    expect(sqlLog.length).toBeLessThanOrEqual(ALLOWED_TABLES.length + 20);
     for (const entry of sqlLog) {
       expect(() => assertSingleStatementSql(entry.query)).not.toThrow();
     }

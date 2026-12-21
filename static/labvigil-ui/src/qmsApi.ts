@@ -347,4 +347,28 @@ export const qmsApi = {
         rows: Array<Record<string, unknown>>;
       };
     }>('getReportDataset', { labId, reportType, periodStart, periodEnd }),
+  // M8
+  listRequisitions: (labId: string) =>
+    callQms<{ ok: true; requisitions: Array<Record<string, unknown>> }>('listRequisitions', { labId }),
+  escalateForReorder: (labId: string, lotId: string, note?: string) =>
+    callQms<{ ok: true; ticket: Record<string, unknown> }>('escalateForReorder', { labId, lotId, note }),
+  createRequisition: (payload: Record<string, unknown>) =>
+    callQms<{ ok: true; requisition: Record<string, unknown> }>('createRequisition', payload),
+  transitionRequisitionStatus: (labId: string, requisitionId: string, nextStatus: string) =>
+    callQms<{ ok: true; id: string; status: string; version: number }>('transitionRequisitionStatus', { labId, requisitionId, nextStatus }),
+  receiveFromRequisition: (payload: Record<string, unknown>) =>
+    callQms<{ ok: true; lotId: string; requisitionStatus: string; closedTicketId: string | null }>('receiveFromRequisition', payload),
+  listNotifications: (labId: string) =>
+    callQms<{
+      ok: true;
+      items: Array<{ id: string; type: string; priority: string; title: string; body: string; entityType: string | null; entityId: string | null; readAt: string | null; createdAt: string }>;
+      unreadCount: number;
+      unmutableEvents: string[];
+    }>('listNotifications', { labId }),
+  markNotificationRead: (labId: string, notificationId: string) =>
+    callQms<{ ok: true }>('markNotificationRead', { labId, notificationId }),
+  updateNotificationPreference: (labId: string, eventType: string, muted: boolean) =>
+    callQms<{ ok: true; eventType: string; muted: boolean }>('updateNotificationPreference', { labId, eventType, muted }),
+  listRecentJobRuns: (labId: string) =>
+    callQms<{ ok: true; jobs: Array<{ id: string; jobName: string; windowKey: string; status: string; startedAt: string; finishedAt: string | null }> }>('listRecentJobRuns', { labId }),
 };

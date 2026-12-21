@@ -181,7 +181,7 @@ describe('Forge SQL Schema Migrations (v001-v012)', () => {
     } as never);
     expect(workerRes).toEqual({
       status: 'MIGRATIONS_APPLIED',
-      version: 'v012',
+      version: 'v024',
       appliedCount: SCHEMA_MIGRATIONS.length,
     });
 

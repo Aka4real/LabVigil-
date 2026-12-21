@@ -68,7 +68,8 @@ import { getSpaceTeamOwnership } from './services/twgClient';
 export const ASYNC_QUEUE_KEY = 'labvigil-async-queue';
 
 export interface LabVigilAsyncJobBody extends Record<string, unknown> {
-  type: 'RUN_MIGRATIONS' | 'SEED_DEMO_DATA' | 'RESET_DEMO_DATA';
+  type: 'RUN_MIGRATIONS' | 'SEED_DEMO_DATA' | 'RESET_DEMO_DATA' | 'RUN_SCHEDULED_JOBS';
+  cadence?: 'fiveMinute' | 'hour' | 'day';
   triggerSource?: string;
   force?: boolean;
   projectKey?: string;
@@ -1760,6 +1761,146 @@ resolver.define('getReportDataset', async (req) => {
   }
 });
 
+// ============================================================================
+// M8: Requisitions Pipeline, Notification Center & Scheduled Job Health
+// ============================================================================
+
+async function importRequisitions() {
+  return import('./services/requisitionService');
+}
+async function importNotifications() {
+  return import('./services/notificationService');
+}
+async function importJobRunner() {
+  return import('./services/jobRunner');
+}
+
+resolver.define('listRequisitions', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const rq = await importRequisitions();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    const requisitions = await rq.listRequisitionsForLab(p.labId, actor);
+    return { ok: true, requisitions };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('escalateForReorder', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const rq = await importRequisitions();
+    const p = (req?.payload ?? {}) as { labId: string; lotId: string; note?: string };
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    const res = await rq.escalateForReorder({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('createRequisition', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const rq = await importRequisitions();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof rq.createRequisition>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    const requisition = await rq.createRequisition({ ...p, actor });
+    return { ok: true, requisition };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('transitionRequisitionStatus', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const rq = await importRequisitions();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof rq.transitionRequisitionStatus>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    const res = await rq.transitionRequisitionStatus({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('receiveFromRequisition', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const rq = await importRequisitions();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof rq.receiveFromRequisition>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    const res = await rq.receiveFromRequisition({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('listNotifications', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const ns = await importNotifications();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    const res = await ns.listNotificationsForUser(p.labId, actor);
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('markNotificationRead', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const ns = await importNotifications();
+    const p = (req?.payload ?? {}) as { labId: string; notificationId: string };
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    await ns.markNotificationRead({ ...p, actor });
+    return { ok: true };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('updateNotificationPreference', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const ns = await importNotifications();
+    const p = (req?.payload ?? {}) as Omit<Parameters<typeof ns.updateNotificationPreference>[0], 'actor'>;
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    const res = await ns.updateNotificationPreference({ ...p, actor });
+    return { ok: true, ...res };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
+resolver.define('listRecentJobRuns', async (req) => {
+  try {
+    await ensureSchemaReady();
+    const onb = await importOnboarding();
+    const jr = await importJobRunner();
+    const p = (req?.payload ?? {}) as { labId: string };
+    const actor = await onb.resolveActorForLab(String(p.labId ?? ''), getActorAccountId(req as { context?: { accountId?: string } }));
+    const jobs = await jr.listRecentJobRuns(p.labId, actor);
+    return { ok: true, jobs };
+  } catch (error) {
+    return formatResolverError(error);
+  }
+});
+
 export const uiResolver = resolver.getDefinitions();
 
 /**
@@ -1875,6 +2016,22 @@ export async function lifecycleHandler(
     eventType === 'avi:forge:installed:app' || eventType === 'avi:forge:upgraded:app';
 
   if (!isInstallOrUpgrade && (await isSchemaReady())) {
+    const cadenceMap: Record<string, 'fiveMinute' | 'hour' | 'day'> = {
+      'labvigil-five-minute-jobs': 'fiveMinute',
+      'labvigil-hourly-jobs': 'hour',
+      'labvigil-daily-jobs': 'day',
+    };
+    const cadence = cadenceMap[moduleKey];
+    if (cadence) {
+      const { jobId } = await asyncQueue.push({
+        body: {
+          type: 'RUN_SCHEDULED_JOBS',
+          cadence,
+          triggerSource: moduleKey,
+        },
+      });
+      return { status: 'SCHEDULED_JOBS_QUEUED', queuedJobId: jobId };
+    }
     return { status: 'SCHEMA_ALREADY_READY' };
   }
 
@@ -1932,6 +2089,13 @@ export async function asyncWorkerHandler(
         retryData: { type: 'RUN_MIGRATIONS' },
       });
     }
+  }
+
+  if (body.type === 'RUN_SCHEDULED_JOBS') {
+    const jr = await importJobRunner();
+    const cadence = body.cadence === 'fiveMinute' || body.cadence === 'day' ? body.cadence : 'hour';
+    const runs = await jr.runScheduledJobsForCadence(cadence);
+    return { status: 'SCHEDULED_JOBS_DONE', cadence, count: runs.length };
   }
 
   if (body.type === 'SEED_DEMO_DATA') {

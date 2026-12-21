@@ -28,22 +28,32 @@ export function StockRequisitionsView({ labId, requisitionsSlot }: StockRequisit
   });
   const [tallyLotId, setTallyLotId] = useState<string | null>(null);
   const [tallyCount, setTallyCount] = useState('25');
+  const [requisitions, setRequisitions] = useState<Array<Record<string, unknown>>>([]);
+  const [reqProductId, setReqProductId] = useState('');
+  const [reqPacks, setReqPacks] = useState('2');
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const res = await qmsApi.listInventoryOverview(labId);
+      const [res, reqRes] = await Promise.all([
+        qmsApi.listInventoryOverview(labId),
+        qmsApi.listRequisitions(labId).catch(() => ({ ok: true as const, requisitions: [] })),
+      ]);
       setProducts(res.products);
       setLots(res.lots);
+      setRequisitions(reqRes.requisitions);
       if (!receiveForm.productId && res.products[0]?.id) {
         setReceiveForm((prev) => ({ ...prev, productId: String(res.products[0]!.id) }));
+      }
+      if (!reqProductId && res.products[0]?.id) {
+        setReqProductId(String(res.products[0]!.id));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [labId, receiveForm.productId]);
+  }, [labId, receiveForm.productId, reqProductId]);
 
   useEffect(() => {
     void load();
@@ -131,9 +141,103 @@ export function StockRequisitionsView({ labId, requisitionsSlot }: StockRequisit
 
       {subTab === 'requisitions' ? (
         requisitionsSlot ?? (
-          <div className="lv-card">
-            <h3 className="lv-card-title">Requisition Pipeline</h3>
-            <p className="lv-muted">No open requisitions yet. Trigger a reorder from any low-stock lot below.</p>
+          <div className="lv-stack">
+            <div className="lv-card">
+              <h3 className="lv-card-title" style={{ marginBottom: 8 }}>Create Requisition</h3>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setError(null);
+                  try {
+                    await qmsApi.createRequisition({
+                      labId,
+                      lines: [{ productId: reqProductId || String(products[0]?.id ?? 'prod-1'), packsRequested: Number(reqPacks) || 2 }],
+                    });
+                    setNotice('Requisition draft created.');
+                    await load();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err));
+                  }
+                }}
+                style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'end' }}
+              >
+                <label className="lv-field">
+                  <span>Product</span>
+                  <select className="lv-select" value={reqProductId} onChange={(e) => setReqProductId(e.target.value)}>
+                    {products.map((p) => (
+                      <option key={String(p.id)} value={String(p.id)}>{String(p.name)}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="lv-field">
+                  <span>Packs Requested</span>
+                  <input className="lv-input lv-tabular" type="number" min={1} value={reqPacks} onChange={(e) => setReqPacks(e.target.value)} style={{ width: 100 }} />
+                </label>
+                <button type="submit" className="lv-btn lv-btn-primary lv-touch-target">Create Draft</button>
+              </form>
+            </div>
+
+            <div className="lv-card">
+              <h3 className="lv-card-title" style={{ marginBottom: 8 }}>Requisition Pipeline ({requisitions.length})</h3>
+              {requisitions.length === 0 ? (
+                <p className="lv-muted">No open requisitions yet. Trigger a reorder from any low-stock lot or create one above.</p>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table className="lv-table">
+                    <thead>
+                      <tr><th>Number</th><th>Status</th><th>Est. Cost</th><th>Supplier</th><th>Actions</th></tr>
+                    </thead>
+                    <tbody>
+                      {requisitions.map((r) => {
+                        const rid = String(r.id);
+                        const status = String(r.status);
+                        const lines = (r.lines as Array<{ id: string; packsRequested: number; unitsPerPack: number }>) ?? [];
+                        return (
+                          <tr key={rid}>
+                            <td className="lv-mono"><strong>{String(r.number)}</strong></td>
+                            <td><span className="lv-badge">{status}</span></td>
+                            <td className="lv-mono">{String(r.currency ?? 'USD')} {Number(r.totalEstimatedCost ?? 0).toFixed(2)}</td>
+                            <td>{String(r.supplier ?? '—')}</td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                {status === 'draft' && (
+                                  <button type="button" className="lv-btn lv-btn-sm" onClick={async () => {
+                                    try { await qmsApi.transitionRequisitionStatus(labId, rid, 'submitted'); await load(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+                                  }}>Submit</button>
+                                )}
+                                {(status === 'draft' || status === 'submitted' || status === 'validated') && (
+                                  <button type="button" className="lv-btn lv-btn-sm lv-btn-primary" onClick={async () => {
+                                    try { await qmsApi.transitionRequisitionStatus(labId, rid, 'approved'); setNotice('Requisition approved.'); await load(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+                                  }}>Approve</button>
+                                )}
+                                {status === 'approved' && lines[0] && (
+                                  <button type="button" className="lv-btn lv-btn-sm lv-btn-primary" onClick={async () => {
+                                    try {
+                                      const res = await qmsApi.receiveFromRequisition({
+                                        labId,
+                                        requisitionId: rid,
+                                        lineId: lines[0]!.id,
+                                        lotType: 'reagent',
+                                        lotNumber: `LOT-${String(r.number)}`,
+                                        packsReceived: lines[0]!.packsRequested,
+                                        unitsPerPack: lines[0]!.unitsPerPack || 100,
+                                        expiryDate: '2027-12-31',
+                                      });
+                                      setNotice(`Received into quarantine (${res.lotId.slice(0, 8)})${res.closedTicketId ? ' & closed stock request ticket.' : '.'}`);
+                                      await load();
+                                    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+                                  }}>Receive Into Inventory</button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         )
       ) : (
@@ -240,6 +344,12 @@ export function StockRequisitionsView({ labId, requisitionsSlot }: StockRequisit
                               {(l.status === 'released' || l.status === 'in_use') && (
                                 <>
                                   <button type="button" className="lv-btn lv-btn-sm" onClick={() => setTallyLotId(l.id)}>Log Patient Test Count</button>
+                                  <button type="button" className="lv-btn lv-btn-sm" onClick={async () => {
+                                    try {
+                                      const esc = await qmsApi.escalateForReorder(labId, l.id);
+                                      setNotice(`Reorder ticket ${String(esc.ticket.number ?? '')} raised.`);
+                                    } catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+                                  }}>Escalate for Reorder</button>
                                   <button type="button" className="lv-btn lv-btn-sm" onClick={() => void handleQuarantine(l.id)}>Quarantine</button>
                                 </>
                               )}
